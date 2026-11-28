@@ -216,3 +216,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local VS Code settings
+.vscode/
+
+# Internal tests
+tests
+
+# Tools of the user, examples are in tools_example/
+tools/
+
+# Diagram project files
+*.drawio

@@ -1,0 +1,2 @@
+fastmcp==4.0.5
+loguru==0.7.3

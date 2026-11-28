@@ -1,0 +1,11 @@
+# Copy to compose.override.yaml and adjust. docker compose merges it into compose.yaml on its own.
+services:
+    mcpy:
+        environment:
+            # Local time for the log timestamps instead of UTC
+            TZ: Europe/Warsaw
+        # !override replaces the ports of compose.yaml instead of adding to them
+        ports: !override
+            - "127.0.0.1:8015:8000"
+            # Panel of the greeting example tool, remove if you do not use it
+            - "127.0.0.1:8081:8001"

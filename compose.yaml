@@ -1,0 +1,23 @@
+name: mcpy
+services:
+    mcpy:
+        build: .
+        image: mcpy:latest
+        container_name: mcpy
+        restart: unless-stopped
+        # tini as PID 1 reaps orphaned processes of the tools and passes signals to the runner
+        init: true
+        cap_add:
+            # For the iptables rules that keep tools away from the services in the container
+            - NET_ADMIN
+        env_file:
+            - path: ./config/.env
+              required: false
+        ports:
+            - "127.0.0.1:8000:8000" # MCPy server port, tool panels are added in compose.override.yaml
+        volumes:
+            - ./tools:/app_private/tools:ro
+            - mcpy-store:/app_store
+
+volumes:
+    mcpy-store:

@@ -1,0 +1,32 @@
+FROM python:3.14-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
+
+# iptables is used to deny tools connections to localhost (other tools)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iptables \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN uv pip install --system --no-cache -r requirements.txt
+
+# Constraints of every tool install, so packages of a tool fit the ones of the server
+RUN uv pip freeze --system > server_constraints.txt
+
+# Create proxy user and group so it can r/w tools sockets
+RUN groupadd --gid 48213 mcpy \
+    && useradd --uid 48213 --gid 48213 --no-log-init --create-home mcpy \
+    && mkdir /app_store \
+    # Tool users cannot enter it and only see their own copy
+    && mkdir --mode=700 /app_private \
+    # Shared temporary folders would let one tool fill the disk or
+    # plant files for another
+    && chmod 755 /tmp /var/tmp /run/lock
+
+COPY src/ .
+
+# The runner stays root: it creates the tool users
+# and starts every process with assigned users
+CMD ["python", "MCPy_runner.py"]

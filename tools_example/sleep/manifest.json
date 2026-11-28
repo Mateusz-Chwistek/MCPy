@@ -1,0 +1,16 @@
+{
+    "description": "Waits the given number of seconds, then returns the current date and time.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "seconds": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 60,
+                "description": "Seconds to wait before answering."
+            }
+        },
+        "required": ["seconds"],
+        "additionalProperties": false
+    }
+}

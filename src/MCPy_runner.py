@@ -1,0 +1,336 @@
+import concurrent.futures
+import os
+import pathlib
+import resource
+import signal
+import socket
+import subprocess
+import sys
+import typing
+
+import loguru
+
+from helpers import (
+    DEPENDENCIES_DIR,
+    DEPENDENCIES_MAX_PARALLEL_INSTALLS,
+    TOOLS_LOCKED_DIR_MODE,
+    TOOLS_LOCKED_RUNTIME_DIRS,
+    TOOLS_REQUIREMENTS_FILE,
+    WRAPPER_CORE_DUMP_LIMIT,
+    ProxyManager,
+    Tool,
+    ToolMeta,
+    addToolUid,
+    checkPortConflicts,
+    checkRegistry,
+    checkToolsDirPrivate,
+    closeUnixSocket,
+    copyToolCode,
+    createTcpSockets,
+    createToolUser,
+    createUnixSocket,
+    findToolUid,
+    getMaxToolUid,
+    getSocketPath,
+    installToolDependencies,
+    isolateToolNetwork,
+    listTools,
+    loadSettings,
+    setupLogger,
+    startToolProcess,
+    stopToolProcesses,
+)
+
+
+def startTool(tool_meta: ToolMeta) -> None:
+    """
+    Create the socket of a tool and start its process on it.
+
+    The socket is closed again when the process cannot be started.
+
+    :param tool_meta: The tool, with its packages installed.
+    :type tool_meta: ToolMeta
+
+    :raises OSError: When the socket or the process cannot be created.
+    :raises LookupError: When the tool user or ``SOCKETS_GROUP`` is missing.
+    :raises RuntimeError: When the process ends or is not ready in time.
+    """
+
+    tool_meta.listen_socket = createUnixSocket(
+        getSocketPath(tool_meta.user_name), tool_meta.user_name
+    )
+    try:
+        startToolProcess(tool_meta)
+    except Exception:
+        closeUnixSocket(getSocketPath(tool_meta.user_name), tool_meta.listen_socket)
+        tool_meta.listen_socket = None
+        raise
+
+    loguru.logger.info(
+        "Tool {!r} is running as user {!r}",
+        tool_meta.tool.name,
+        tool_meta.user_name,
+    )
+
+
+@loguru.logger.catch(
+    level="CRITICAL",
+    message="Unhandled exception, shutting down",
+    onerror=lambda _: sys.exit(1),
+)
+def main() -> None:
+    """
+    Start every tool and then the proxy, run until SIGTERM or SIGINT and stop
+    them all.
+
+    A tool that fails a step is skipped. A problem that affects every tool stops the
+    runner with exit code 1.
+    """
+
+    # Inherited by every process started from here on
+    resource.setrlimit(
+        resource.RLIMIT_CORE, (WRAPPER_CORE_DUMP_LIMIT, WRAPPER_CORE_DUMP_LIMIT)
+    )
+
+    # Before setupLogger, so configuration errors go to the default console sink
+    try:
+        settings: dict[str, typing.Any] = loadSettings()
+    except ValueError as error:
+        loguru.logger.critical("{}", error)
+        sys.exit(1)
+
+    setupLogger(settings["MCP_VERBOSE_LEVEL"])
+
+    reload_packages: bool = settings["MCP_RELOAD_PACKAGES"]
+    if reload_packages:
+        loguru.logger.warning(
+            "MCP_RELOAD_PACKAGES is true: reinstalling the packages of all tools. "
+            "Set it back to false after this start"
+        )
+
+    if not settings["MCP_AUTH_TOKEN"]:
+        loguru.logger.warning(
+            "MCP_AUTH_TOKEN is empty: the proxy accepts every client without "
+            "authentication"
+        )
+
+    # Before anything runs as a tool user, so no tool can take the port first
+    try:
+        proxy_listen_sockets: list[socket.socket] = createTcpSockets(
+            settings["MCP_HOST"], settings["MCP_PORT"]
+        )
+    except OSError as error:
+        loguru.logger.critical(
+            "Cannot listen on {}:{}: {}",
+            settings["MCP_HOST"],
+            settings["MCP_PORT"],
+            error,
+        )
+        sys.exit(1)
+
+    # Close the folders every user can write to
+    try:
+        locked_dir: str
+        for locked_dir in TOOLS_LOCKED_RUNTIME_DIRS:
+            if os.path.isdir(locked_dir):
+                os.chmod(locked_dir, TOOLS_LOCKED_DIR_MODE)
+    except OSError as error:
+        loguru.logger.critical("Cannot close a folder shared by all users: {}", error)
+        sys.exit(1)
+
+    try:
+        checkToolsDirPrivate()
+    except OSError as error:
+        loguru.logger.critical("{}", error)
+        sys.exit(1)
+
+    try:
+        tools: list[Tool] = listTools()
+    except NotADirectoryError as error:
+        loguru.logger.critical("{}", error)
+        sys.exit(1)
+
+    # A tool could otherwise take the port of the proxy or of another tool
+    try:
+        checkPortConflicts(tools, settings["MCP_PORT"])
+    except ValueError as error:
+        loguru.logger.critical("{}", error)
+        sys.exit(1)
+
+    # Before anything runs as a tool user, including the package installs
+    try:
+        isolateToolNetwork()
+    except (OSError, subprocess.SubprocessError) as error:
+        loguru.logger.critical(
+            "Cannot isolate the network of the tools, is NET_ADMIN granted? {}", error
+        )
+        sys.exit(1)
+
+    try:
+        checkRegistry()
+    except (OSError, ValueError) as error:
+        loguru.logger.critical("Cannot check the tool registry: {}", error)
+        sys.exit(1)
+
+    # Started tools by name. A given-up tool stays here with is_available False
+    tools_meta: dict[str, ToolMeta] = {}
+    # Tools with a user, still waiting for their dependencies
+    pending_tools_meta: list[ToolMeta] = []
+
+    tool: Tool
+    for tool in tools:
+        # A broken registry would mix up the UIDs, users and data of all tools
+        try:
+            tool_uid: int | None = findToolUid(tool.name)
+            is_new_tool: bool = tool_uid is None
+            if tool_uid is None:
+                tool_uid = getMaxToolUid() + 1
+        except (OSError, ValueError) as error:
+            loguru.logger.critical("Cannot read the tool registry: {}", error)
+            sys.exit(1)
+
+        try:
+            user_name: str = createToolUser(tool_uid)
+        except (subprocess.CalledProcessError, OSError, ValueError) as error:
+            loguru.logger.error(
+                "Skipping tool {!r}: cannot create its user: {}", tool.name, error
+            )
+            continue
+
+        # Registered only after the user exists, so a failed tool keeps no UID
+        if is_new_tool:
+            try:
+                addToolUid(tool.name, tool_uid)
+            except (OSError, ValueError) as error:
+                loguru.logger.critical("Cannot write the tool registry: {}", error)
+                sys.exit(1)
+
+        try:
+            code_dir: pathlib.Path = copyToolCode(tool, user_name)
+        except (OSError, LookupError, subprocess.CalledProcessError) as error:
+            loguru.logger.error(
+                "Skipping tool {!r}: cannot copy it: {}", tool.name, error
+            )
+            continue
+
+        pending_tools_meta.append(
+            ToolMeta(
+                user_name,
+                pathlib.Path(DEPENDENCIES_DIR) / user_name,
+                code_dir,
+                tool,
+            )
+        )
+
+    with (
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=DEPENDENCIES_MAX_PARALLEL_INSTALLS
+        ) as install_executor,
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=os.cpu_count()
+        ) as tool_executor,
+    ):
+        install_futures: dict[concurrent.futures.Future[None], ToolMeta] = {}
+        tool_meta: ToolMeta
+        for tool_meta in pending_tools_meta:
+            requirements_path: pathlib.Path | None = None
+            if tool_meta.tool.tool_requirements_path is not None:
+                # The copy, because the tool user cannot read the original
+                requirements_path = tool_meta.code_dir / TOOLS_REQUIREMENTS_FILE
+            install_future: concurrent.futures.Future[None] = install_executor.submit(
+                installToolDependencies,
+                tool_meta.user_name,
+                tool_meta.packages_dir,
+                requirements_path,
+                reload_packages,
+            )
+            install_futures[install_future] = tool_meta
+        start_futures: dict[concurrent.futures.Future[None], ToolMeta] = {}
+
+        # In the order the installs finish, not the order they were started
+        for install_future in concurrent.futures.as_completed(install_futures):
+            tool_meta = install_futures[install_future]
+            try:
+                install_future.result()
+            except (
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+                OSError,
+                LookupError,
+            ):
+                # The failed command and its output are already logged
+                loguru.logger.error(
+                    "Skipping tool {!r}: installing its dependencies failed",
+                    tool_meta.tool.name,
+                )
+                continue
+
+            # Non-blocking: the loop moves on to the next finished install right away
+            start_futures[tool_executor.submit(startTool, tool_meta)] = tool_meta
+
+    # Leaving the with block has waited for all futures
+    start_future: concurrent.futures.Future[None]
+    for start_future, tool_meta in start_futures.items():
+        try:
+            start_future.result()
+        except (OSError, LookupError, RuntimeError) as error:
+            loguru.logger.error(
+                "Skipping tool {!r}: starting it failed: {}", tool_meta.tool.name, error
+            )
+            continue
+        tools_meta[tool_meta.tool.name] = tool_meta
+
+    loguru.logger.info("{} of {} tool(s) running", len(tools_meta), len(tools))
+
+    exit_code: int = 0
+
+    def shutDown() -> None:
+        """
+        Stop the runner with exit code 1, from any thread.
+        """
+
+        nonlocal exit_code
+        exit_code = 1
+        # The main thread waits in signal.pause(), so the kernel gives it the signal
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    proxy_manager: ProxyManager = ProxyManager(
+        list(tools_meta.values()),
+        proxy_listen_sockets,
+        settings["MCP_AUTH_TOKEN"],
+        settings["MCP_ALLOWED_HOSTS"],
+        shutDown,
+    )
+    for tool_meta in tools_meta.values():
+        tool_meta.on_change = proxy_manager.pushToolList
+
+    # SIGTERM of docker stop now stops the runner like Ctrl+C
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        try:
+            proxy_manager.start()
+        except (OSError, LookupError, RuntimeError) as error:
+            loguru.logger.critical("Cannot start the proxy: {}", error)
+            exit_code = 1
+        else:
+            while True:
+                signal.pause()
+    except KeyboardInterrupt:
+        pass
+
+    loguru.logger.info("Stopping the proxy and {} tool(s)", len(tools_meta))
+    proxy_manager.stop()
+    proxy_listen_socket: socket.socket
+    for proxy_listen_socket in proxy_listen_sockets:
+        proxy_listen_socket.close()
+    stopToolProcesses(list(tools_meta.values()))
+    for tool_meta in tools_meta.values():
+        closeUnixSocket(getSocketPath(tool_meta.user_name), tool_meta.listen_socket)
+
+    loguru.logger.info("MCPy stopped")
+    if exit_code != 0:
+        sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

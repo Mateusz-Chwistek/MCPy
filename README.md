@@ -1,5 +1,5 @@
 # MCPy #
-**Version:** `0.1.0-alpha` \
+**Version:** `0.1.0` \
 **License:** `MIT`
 
 **Plug-and-play** `MCP` server running in `Docker`. You add your own tools in `Python` by **dropping a folder into `tools/`** - no writing a server, no rebuilding the image.

@@ -1,6 +1,6 @@
 # MCPy - Code Reference #
 
-**Version:** `0.1.0-alpha`
+**Version:** `0.1.0`
 
 For the design of the server as a whole, see [MCPy_architecture.md](MCPy_architecture.md).
 

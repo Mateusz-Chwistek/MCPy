@@ -1,20 +1,20 @@
 # MCPy #
 
-**Version:** `0.1.0-alpha`
+**Version:** `0.1.0`
 
-**Plug-and-play** `MCP` server running in `Docker`. Add your own `Python` tools by **dropping a file into a folder**.
+**Plug-and-play** `MCP` server running in `Docker`. Add a `Python` tool by **writing one function and a short manifest**.
 
 ## Table of Contents ##
 
 1. [Architecture](#1-architecture)
-    1. [Roles](#11-roles)
-    2. [Tool layout](#12-tool-layout)
-    3. [Communication](#13-communication)
-    4. [Tool lifecycle](#14-tool-lifecycle)
-    5. [Tool users](#15-tool-users)
-    6. [Tool dependencies](#16-tool-dependencies)
-    7. [Logging](#17-logging)
-    8. [Tool isolation](#18-tool-isolation)
+2. [Roles](#2-roles)
+3. [Tool layout](#3-tool-layout)
+4. [Communication](#4-communication)
+5. [Tool lifecycle](#5-tool-lifecycle)
+6. [Tool users](#6-tool-users)
+7. [Tool dependencies](#7-tool-dependencies)
+8. [Logging](#8-logging)
+9. [Tool isolation](#9-tool-isolation)
 
 ## 1. Architecture ##
 
@@ -24,9 +24,9 @@
   <em>Figure 1. MCPy architecture overview</em>
 </p>
 
-### 1.1. Roles ###
+## 2. Roles ##
 
-#### MCPy Runner ####
+### MCPy Runner ###
 
 This is the **main process** of the container, and it runs as `root`. It:
 
@@ -36,29 +36,29 @@ This is the **main process** of the container, and it runs as `root`. It:
 - **kills tools** when the `proxy` asks for it, and **restarts** them,
 - **collects the output** of all processes into the log.
 
-#### MCPy Proxy ####
+### MCPy Proxy ###
 
 The `proxy` sits between the client and the tools. It accepts **requests** from the client, forwards them to `MCPy Tool`, waits for the response and sends it back to the client. It also **enforces timeouts** and keeps track of the jobs in progress.
 
-It runs as the `mcpy` user and is restricted like a tool (*see [Tool isolation](#18-tool-isolation)*).
+It runs as the `mcpy` user and is restricted like a tool (*see [Tool isolation](#9-tool-isolation)*).
 
-#### MCPy Tool ####
+### MCPy Tool ###
 
 A **persistent process** started by the `runner`, running as its own generated user.
 
 The tool author only writes plain functions. The `runner` starts `MCPy_tool.py`, which wraps `tool.py` in a `FastMCP` server, which turns those functions into something the `proxy` can call. This surrounding code is called the **wrapper** in the rest of this document.
 
-#### MCPy Service ####
+### MCPy Service ###
 
 An **optional** web panel (or other page served over `HTTP`) that belongs to a tool. You define it with the `runService` function in `tool.py`, and it starts as a **thread** of the **tool process**.
 
 Because it lives in the same process, it shares everything with the tool: memory, files and database. The two need no extra way of talking to each other.
 
-### 1.2. Tool layout ###
+## 3. Tool layout ##
 
 Each tool is one folder in `tools/`. The **folder name is the tool name**. Folders starting with `.` are skipped.
 
-- `manifest.json` - **required**. Holds the description, the parameters schema (`JSON Schema`), an **optional** timeout, **optional** `limits` and an **optional** `port`. The `port` is the only TCP port the tool may listen on, between `1024` and `65535` (*see [Tool isolation](#18-tool-isolation)*). Only the `runner` reads this file, the tool process never does.
+- `manifest.json` - **required**. Holds the description, the parameters schema (`JSON Schema`), an **optional** timeout, **optional** `limits` and an **optional** `port`. The `port` is the only TCP port the tool may listen on, between `1024` and `65535` (*see [Tool isolation](#9-tool-isolation)*). Only the `runner` reads this file, the tool process never does.
 - `requirements.txt` - **optional**. Packages the tool needs, in the standard `pip` format. No file means no dependencies.
 - `tool.py` - **required**. Contains the `runTool` function with its helper functions, and an **optional** `runService` function.
 - helper packages - **optional** subfolders, imported by `tool.py` with **relative imports** (`from .helpers import ...`). A large service (*e.g. a web panel with routes, templates and static files*) belongs here, and `runService` only starts it.
@@ -67,7 +67,7 @@ If `runService` exists, the wrapper starts it in a **separate thread** right aft
 
 > ℹ️ **INFO** The tool description and parameters schema come from the manifest, which is **read-only** for the tool. The tool process **cannot change what the model sees** about the tool, not even its own description.
 
-#### Where a tool keeps its files ####
+### Where a tool keeps its files ###
 
 The `runner` starts every tool inside its own data folder, `/app_store/tool_data/mcpy_<uid>`. The folder:
 
@@ -79,9 +79,9 @@ To write files such as a database or a cache, use paths **relative to the workin
 
 > ⚠️ **WARNING** The working directory is the data folder, **not the tool folder**. Files shipped with the tool (*e.g. templates or static files*) therefore **cannot be opened with a bare relative path**. Build their paths from the location of the module instead e.g. `pathlib.Path(__file__).parent / "templates"`.
 
-### 1.3. Communication ###
+## 4. Communication ##
 
-#### Client and proxy ####
+### Client and proxy ###
 
 The client talks to the `proxy` using `MCP` over `Streamable HTTP`, at `MCP_HOST:MCP_PORT` (*default `0.0.0.0:8000`*), path `/mcp`. `compose.yaml` publishes this port on `127.0.0.1:8000` only.
 
@@ -95,7 +95,7 @@ So turning authentication on is always a deliberate choice.
 
 The `runner` hands the token to the `proxy` in its **environment**, never in its command-line arguments. Every user can read the arguments of a process (`/proc/<pid>/cmdline`), but only its owner can read its environment (`/proc/<pid>/environ`). The `proxy` also removes the token from `os.environ` right at start, so no code that dumps the environment later can show it. `/proc/<pid>/environ` still shows the token, because it holds the environment from the start of the process, but only `mcpy` and `root` can read it.
 
-#### Checks on the Host and Origin headers ####
+### Checks on the Host and Origin headers ###
 
 The `proxy` checks the `Host` header of **every request**. This protects against **DNS rebinding**.
 
@@ -113,7 +113,7 @@ Browsers also send an `Origin` header, which says what page the request comes fr
 
 If the port is published to the network or sits behind a reverse proxy, **add the name or address clients use to `MCP_ALLOWED_HOSTS`**. Entries are comma separated, patterns like `*.example.com` work, but a bare `*` is refused.
 
-#### Listening sockets of the proxy ####
+### Listening sockets of the proxy ###
 
 The `proxy` does not open its network port itself. The `runner` creates the listening sockets and passes them to the `proxy` as open file descriptors. It does the same for the tools sockets.
 
@@ -123,9 +123,9 @@ The `runner` listens on **every address** that `MCP_HOST` resolves to, not only 
 
 It also keeps the sockets open while the `proxy` restarts. So during a restart no tool can grab the port either. A tool that got the port, at any moment, would receive client requests together with their tokens.
 
-On top of that, no tool may bind the port of the `proxy` at all (*see [Tool isolation](#18-tool-isolation)*). This includes address families the `proxy` does not listen on, such as `[::]` next to `0.0.0.0`.
+On top of that, no tool may bind the port of the `proxy` at all (*see [Tool isolation](#9-tool-isolation)*). This includes address families the `proxy` does not listen on, such as `[::]` next to `0.0.0.0`.
 
-#### Proxy and tools ####
+### Proxy and tools ###
 
 The `proxy` talks to a tool using `MCP` over `Streamable HTTP`, but through a **unix socket** instead of a network port. It opens a **new `MCP` session for every call**.
 
@@ -133,7 +133,7 @@ Each tool has its own socket, named after the tool user (*e.g. `/run/mcpy/mcpy_1
 
 The `runner` **creates the socket** and passes it to the tool process as an open file descriptor, so the tool never needs the rights to create it. The `runner` also keeps the socket open across restarts of the tool, so its path never changes.
 
-#### Proxy and runner ####
+### Proxy and runner ###
 
 These two talk through the **unix socket** `/run/mcpy/runner.sock`, owned by `root`, group `mcpy`, mode `660`.
 
@@ -157,21 +157,21 @@ The `proxy` can send **exactly two requests**:
 
 `kill_tool` gets no direct answer. The `proxy` learns everything from the lists sent when the process ends and when the tool is ready again.
 
-#### Reporting that a process is ready ####
+### Reporting that a process is ready ###
 
 Once its server accepts connections, the wrapper writes the line `MCPY_READY` to its pipe.
 
 Only then does the `runner` add a tool to the list, so the list **never holds a tool that did not start correctly**.
 
-#### Client and service ####
+### Client and service ###
 
 The client reaches a service with plain `HTTP` on the `port` from the manifest. The port has to be published in `compose`.
 
-### 1.4. Tool lifecycle ###
+## 5. Tool lifecycle ##
 
 > ⚠️ **WARNING** Killing a tool **kills its service too**, because the service is a thread of the tool process.
 
-#### Start, calls and timeouts ####
+### Start, calls and timeouts ###
 
 1. The `runner` creates the socket of the tool and starts the tool process on it. The wrapper reports **ready** once its server accepts connections, and only then does the tool join the list.
 
@@ -191,7 +191,7 @@ The client reaches a service with plain `HTTP` on the `port` from the manifest. 
 
     > ⚠️ **WARNING** A job that is sent again may have been **partly executed** before the kill, so its side effects (*e.g. a database write*) can happen **twice**.
 
-#### How arguments are checked ####
+### How arguments are checked ###
 
 Arguments are **not checked strictly** against the schema from the manifest. The wrapper checks them against the signature of `runTool` (*its parameter names and types*) in **lax mode**:
 
@@ -203,7 +203,7 @@ The reason is that small models send such arguments now and then. Every error co
 
 The schema itself is still checked when the `runner` reads the manifest: it must be a valid `JSON Schema` of an object.
 
-#### When a tool crashes ####
+### When a tool crashes ###
 
 A tool process may **end on its own** after it was ready (*e.g. it crashes, or its service stops*). The `runner` then restarts it **at once**, on the same socket.
 
@@ -213,7 +213,7 @@ Sometimes the `proxy` gets **no response at all**, because the connection to the
 
 > ⚠️ **WARNING** A job that crashes the tool runs **twice** before it returns its error. Both crashes count toward the restart limit, but one such call stays below it, so the tool keeps working for other calls.
 
-#### Restart limit ####
+### Restart limit ###
 
 A tool gets **at most 3 restarts in a row**. If its process ends one more time, the `runner` **gives up** on it until the container is started again.
 
@@ -229,7 +229,7 @@ A slow start does not help either, because only the time **after** the process i
 
 > ℹ️ **INFO** Killing a tool because a call hit its **timeout** does not increase the counter.
 
-#### A tool that was given up ####
+### A tool that was given up ###
 
 Its state in the list changes to `unavailable`. The `proxy` **keeps showing the tool**, so the tool list the client sees does not change.
 
@@ -239,21 +239,21 @@ In place of the dead tool, the `runner` also starts the **wrapper alone** (`MCPy
 
 This process is never restarted, so the `runner` **closes its own copy** of the socket and keeps only the socket file. Once the process ends too, nothing holds the socket, and a client gets `Connection refused` right away.
 
-#### Cleanup after a process ends ####
+### Cleanup after a process ends ###
 
 When a tool process ends, the `runner` **kills its whole process group**, so nothing the tool started keeps running. This is needed because on Linux a child process is not killed together with its parent, it is only handed over to `PID 1` (*the first process of the container*).
 
 > ℹ️ **INFO** `init: true` in `compose` makes `tini` (*a minimal init program*) the `PID 1` of the container. It passes signals to the `runner` and **reaps** orphaned processes, meaning it cleans up the ones that have ended. Without that they would stay as zombies, because the `runner` waits only for the processes it started itself.
 
-#### Restarting the proxy ####
+### Restarting the proxy ###
 
 The `proxy` is restarted the same way, at most **3** times in a row. If it ends one more time, the **`runner` stops** with exit code `1`, because the server is useless without the `proxy`. The restart policy of `compose` then starts the container again.
 
-### 1.5. Tool users ###
+## 6. Tool users ##
 
 The `runner` keeps a **registry** on the volume that maps `tool name` -> `UID` (*the numeric id of a user*). Thanks to this, a tool keeps the **same `UID`** across restarts and keeps access to its data.
 
-#### Names ####
+### Names ###
 
 - The user and its group are both named `mcpy_<uid>` (*e.g. `mcpy_100001`*), and the group id (`GID`) equals the `UID`.
 - The user name is **built from the `UID`, never from the tool name**. Nothing from the tools directory reaches `useradd`, and every tool name gets a valid user.
@@ -262,7 +262,7 @@ The `runner` keeps a **registry** on the volume that maps `tool name` -> `UID` (
 
 > ⚠️ **WARNING** A new tool that reuses the name of a removed one **takes over its user and data**. Removing the data of an old tool is a manual decision of the administrator.
 
-#### A lost or broken registry ####
+### A lost or broken registry ###
 
 A tool is always written to the registry **before** any of its folders is created. So the registry should always reach at least the highest `UID` found among the folders.
 
@@ -275,15 +275,15 @@ Old `UIDs` can then no longer be matched to tools. The `runner` **starts a new r
 
 > ⚠️ **WARNING** A registry that is **not valid `JSON` stops the `runner`**. It was most likely edited by hand, and starting over would cut every tool off from its data.
 
-### 1.6. Tool dependencies ###
+## 7. Tool dependencies ##
 
 Every tool gets **its own packages folder**, `/app_store/tool_packages/mcpy_<uid>`, on the `mcpy-store` volume. Like everything else that belongs to a tool, it is named after the tool user.
 
-The folder is filled from the tool's `requirements.txt` with `uv pip install --target`. The result is a plain folder of packages, **not a venv**, so a tool never runs on a `Python` interpreter of its own (*see [Tool isolation](#18-tool-isolation)*).
+The folder is filled from the tool's `requirements.txt` with `uv pip install --target`. The result is a plain folder of packages, **not a venv**, so a tool never runs on a `Python` interpreter of its own (*see [Tool isolation](#9-tool-isolation)*).
 
 Separate folders mean tools **cannot conflict** with each other's package versions. They can only conflict with the versions the server uses.
 
-#### Packages shared with the server ####
+### Packages shared with the server ###
 
 - `fastmcp`, `uvicorn` and the other server packages **always come from the server**, because they come first on `sys.path`. If a tool or one of its dependencies needs them, they are also installed into its folder, but that copy is never used.
 - A tool can therefore import any server package, even one its `requirements.txt` does not list. It should still list everything it uses.
@@ -292,13 +292,13 @@ Separate folders mean tools **cannot conflict** with each other's package versio
 
 > ⚠️ **WARNING** A tool that requires a **conflicting version** fails to install, with an error in the log, and **is not started**.
 
-#### When packages are installed ####
+### When packages are installed ###
 
 The `runner` runs `uv pip install` **on every start**, without storing any hash of the requirements. If the installed packages already satisfy them, `uv` only checks this and **does not contact the package index**, so restarts work without internet. A tool without `requirements.txt` is skipped.
 
 `uv pip install` **never removes** packages. A package you delete from `requirements.txt` stays in the folder until the packages are reinstalled.
 
-#### Reinstalling all packages ####
+### Reinstalling all packages ###
 
 Set the `MCP_RELOAD_PACKAGES` environment variable in `config/.env`:
 
@@ -308,11 +308,11 @@ Set the `MCP_RELOAD_PACKAGES` environment variable in `config/.env`:
 
 > ⚠️ **WARNING** The variable is checked on **every start**. A container restart keeps its environment, so while the variable stays `true`, **every restart reinstalls all packages** and needs internet. After the reinstall, set it back to `false` (or remove it) and recreate the container with `docker compose up -d`.
 
-#### Keeping the install safe ####
+### Keeping the install safe ###
 
 > ⚠️ **WARNING** Packages are installed **as the tool user**, never as `root`. Installing a package from source runs its build code, so installing as `root` would give **any dependency of any tool** `root` in the container.
 
-That build code still runs **outside the sandbox** (*the restrictions described in [Tool isolation](#18-tool-isolation)*), because it has to start programs. The install is therefore contained in other ways.
+That build code still runs **outside the sandbox** (*the restrictions described in [Tool isolation](#9-tool-isolation)*), because it has to start programs. The install is therefore contained in other ways.
 
 **Fresh cache.** The tool user runs `uv` with a new `uv` cache in `/app_store/uv_cache/mcpy_<uid>`. The `runner` deletes it when the install ends, also after a failed one. A cache kept between installs would let a tool plant packages in it, and their build code would then run outside the sandbox on the next install.
 
@@ -335,13 +335,13 @@ A build could leave a symbolic link in the folder, but it reaches nothing outsid
 
 > ⚠️ **WARNING** **Check what is in `requirements.txt`** before adding a tool. Besides package names it may contain options such as `--index-url`, `--extra-index-url` or `-r <path>`, so it can pull packages from outside `PyPI` or read files outside the tool folder.
 
-### 1.7. Logging ###
+## 8. Logging ##
 
 The `runner` is the **only process that writes the log file**. This avoids several processes writing to and rotating one file at the same time. The logs are in `/app_store/logs` with mode `700`, so tools cannot read them, and so cannot see the output of other tools.
 
 All other processes (the `proxy` and every tool) write only to their own pipe.
 
-#### How a record reaches the log ####
+### How a record reaches the log ###
 
 1. The `runner` starts each process with `stdout` and `stderr` **merged into one pipe**.
 2. The wrapper in the tool process sends every log record as **one line** in the format `LEVEL|logger:function:line|message`, with `\` and newlines in the message escaped.
@@ -353,7 +353,7 @@ For a tool author this means: log with the standard `logging.getLogger(__name__)
 
 > ℹ️ **INFO** `stdout` of a tool is **not used to talk to the `proxy`**, because `MCP` runs over the unix socket. So `print` in a tool **cannot break** that communication.
 
-#### What stops a tool from abusing the log ####
+### What stops a tool from abusing the log ###
 
 - The `runner`, not the tool, adds the tool name to the origin, so a tool **cannot pretend** to be the server or another tool.
 - Messages are logged with `repr`, so newlines and control characters show up escaped (*`'line 1\nline 2'`*) and a tool **cannot add fake lines**. A whole traceback also takes one line.
@@ -362,14 +362,14 @@ For a tool author this means: log with the standard `logging.getLogger(__name__)
 
 Every pipe is also read **continuously**, by a separate thread per process. A pipe holds only about **64 KB**, and a tool that fills it **blocks on write** and looks hung until it hits its timeout.
 
-### 1.8. Tool isolation ###
+## 9. Tool isolation ##
 
 Every tool runs as **its own user**, so tools cannot read or change each other's files. Each one has:
 
 - its own data folder (*mode `700`*),
-- its own packages folder (*mode `750`, readable only by that tool, see [Tool dependencies](#16-tool-dependencies)*).
+- its own packages folder (*mode `750`, readable only by that tool, see [Tool dependencies](#7-tool-dependencies)*).
 
-#### A tool sees only its own code ####
+### A tool sees only its own code ###
 
 The `tools/` folder is mounted at `/app_private/tools`. `/app_private` belongs to `root` with mode `700`. Linux checks the right to enter every folder along a path, so **no tool can reach anything below it**, whatever the file modes on the host are.
 
@@ -379,7 +379,7 @@ Symbolic links are copied as links and opened with the rights of the tool, so a 
 
 > ⚠️ **WARNING** The `runner` **refuses to start** if `/app_private` is open to other users, because the copies would then protect nothing.
 
-#### Restrictions are applied before tool code runs ####
+### Restrictions are applied before tool code runs ###
 
 The wrapper also restricts its own process, and it does so **before any code the tool user could change runs**.
 
@@ -387,7 +387,7 @@ The `runner` starts the wrapper with the server's interpreter (`/usr/local/bin/p
 
 Only after the restrictions are in place does the wrapper add the tool's packages folder to `sys.path` and import the tool. The `.pth` files from that folder run at this point, already restricted.
 
-#### No new processes or programs ####
+### No new processes or programs ###
 
 A `seccomp` filter blocks `execve`, `fork`, `vfork`, and `clone` when it is not used to create a thread. So `subprocess`, `os.system` and `os.fork` fail with `PermissionError`, while **threads still work**. The filter cannot be removed and covers every thread.
 
@@ -398,7 +398,7 @@ The filter also handles these cases:
 - A system call made through another ABI (*e.g. 32-bit*) kills the process.
 - Calls of the `x32` ABI are refused, because their numbers would slip past the list.
 
-#### Resource limits ####
+### Resource limits ###
 
 The manifest may have a `limits` key. The values are applied as **hard limits**, which a tool cannot raise again.
 
@@ -423,7 +423,7 @@ The `runner` sets `MALLOC_ARENA_MAX=2` for every tool. Otherwise `glibc` gives t
 
 Total CPU time (`RLIMIT_CPU`) is not limited, because it counts over the whole life of the process and would kill a long-running tool.
 
-#### No connections to the container itself ####
+### No connections to the container itself ###
 
 `iptables` firewall rules reject every new connection from a tool user to an address of the container, over IPv4 and IPv6. This covers the services of other tools, the port of the `proxy` and anything else listening there. For these rules the container needs the `NET_ADMIN` capability.
 
@@ -433,7 +433,7 @@ A tool can still:
 - reach other hosts,
 - use the DNS server of `Docker`.
 
-#### Only its own port ####
+### Only its own port ###
 
 A `Landlock` ruleset allows a tool to bind a TCP socket **only to the `port` from its manifest**, over IPv4 and IPv6. Without `port`, the tool may bind no TCP port at all.
 
@@ -452,7 +452,7 @@ Two kinds of ports are never allowed:
 
 > ⚠️ **WARNING** `Landlock` restricts **TCP only**. A tool can still bind any **UDP** port, so a service on UDP is **not protected** against another tool taking its port.
 
-#### The proxy is restricted too ####
+### The proxy is restricted too ###
 
 The `proxy` runs as the `mcpy` user with:
 
@@ -462,13 +462,13 @@ The `proxy` runs as the `mcpy` user with:
 
 Its `UID` is outside the range used for tool users, so the `iptables` rules do not apply to it.
 
-#### No shared temporary folders ####
+### No shared temporary folders ###
 
 `/tmp`, `/var/tmp` and `/run/lock` are closed in the image. `/dev/shm` and `/dev/mqueue`, which `Docker` mounts when the container starts, are closed by the `runner` on startup.
 
 Instead, each tool gets its data folder as `TMPDIR`, so `tempfile` keeps working. A tool can neither plant files for another one nor write outside its own folder.
 
-#### Disk space is not limited ####
+### Disk space is not limited ###
 
 > ⚠️ **WARNING** **There is no limit on the disk space a tool can use.** A tool can fill the `mcpy-store` volume, and with it the disk of the host.
 
@@ -483,7 +483,7 @@ If the volume does fill up, tools get `No space left on device`. Running tools k
 
 > ℹ️ **INFO** **Good practice**: to keep the host safe, put the volume on a **separate filesystem with a fixed size** (*a partition, an LVM volume or an image file mounted through `/etc/fstab`*). Every tool has a fixed `UID`, so if the host filesystem supports it, the administrator can also set **per-tool quotas** on the host, e.g. `setquota -u 100001 ...`.
 
-#### Host requirements ####
+### Host requirements ###
 
 > ⚠️ **WARNING** MCPy needs a host kernel with **`Landlock` ABI 4**, which means **Linux 6.7** (*January 2024*) **or newer**. `Landlock` must be enabled: the list in `/sys/kernel/security/lsm` must contain `landlock`.
 
@@ -491,7 +491,7 @@ If the volume does fill up, tools get `No space left on device`. Running tools k
 
 > ⚠️ **WARNING** The `seccomp` filter is written for **`x86_64`** only. On another architecture (*e.g. ARM*) neither the tools nor the `proxy` start either.
 
-#### Core dumps ####
+### Core dumps ###
 
 The `runner` sets the core dump limit (`RLIMIT_CORE`) to **1 byte** for itself and every process it starts, and tools **cannot raise** it again.
 

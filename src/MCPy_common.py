@@ -70,6 +70,8 @@ _DENIED_SYSCALLS: dict[str, int] = {
     "shmget": 29,
     "semget": 64,
     "msgget": 68,
+    "memfd_create": 319,
+    "memfd_secret": 447,
 }
 
 # x86_64 number of clone(), allowed for threads only
@@ -417,8 +419,8 @@ def _buildSeccompFilter() -> list[tuple[int, int, int, int]]:
 
 def blockNewProcesses() -> None:
     """
-    Block new processes and programs, changes of CPU cores and System V IPC
-    objects.
+    Block new processes and programs, changes of CPU cores, System V IPC
+    objects and memory files.
 
     The filter covers every thread and cannot be removed.
 

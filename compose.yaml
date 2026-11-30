@@ -7,6 +7,13 @@ services:
         restart: unless-stopped
         # tini as PID 1 reaps orphaned processes of the tools and passes signals to the runner
         init: true
+        # Limits of the whole container, so the tools together cannot exhaust the host.
+        # The values are arbitrary, change them in compose.override.yaml
+        mem_limit: 4g
+        # Equal to mem_limit, so the container gets no swap on top of it
+        memswap_limit: 4g
+        # Processes and threads together
+        pids_limit: 2048
         cap_add:
             # For the iptables rules that keep tools away from the services in the container
             - NET_ADMIN

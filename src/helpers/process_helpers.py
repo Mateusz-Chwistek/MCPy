@@ -18,7 +18,10 @@ from .constants import (
     TOOLS_DATA_DIR_MODE,
     TOOLS_ENVIRONMENT,
     WRAPPER_FILE,
+    WRAPPER_LOG_BUDGET,
+    WRAPPER_LOG_MIN_LINE_SIZE,
     WRAPPER_LOG_SEPARATOR,
+    WRAPPER_LOG_WINDOW,
     WRAPPER_MAX_LINE_LENGTH,
     WRAPPER_MAX_RESTARTS,
     WRAPPER_READY_MARKER,
@@ -56,6 +59,38 @@ class ToolStoppingError(RuntimeError):
     """
 
 
+class _LogBudget:
+    """
+    Log output a process may still write in the current time window.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start the first window.
+        """
+
+        self._window_start: float = time.monotonic()
+        self._used_size: int = 0
+
+    def spend(self, size: int) -> bool:
+        """
+        Count one line of output.
+
+        :param size: Bytes of the line.
+        :type size: int
+
+        :return: False when the window holds more than ``WRAPPER_LOG_BUDGET``.
+        :rtype: bool
+        """
+
+        now: float = time.monotonic()
+        if now - self._window_start >= WRAPPER_LOG_WINDOW:
+            self._window_start = now
+            self._used_size = 0
+        self._used_size += max(size, WRAPPER_LOG_MIN_LINE_SIZE)
+        return self._used_size <= WRAPPER_LOG_BUDGET
+
+
 def _unescapeMessage(text: str) -> str:
     """
     Reverse the escaping of ``writeMessage`` in ``MCPy_common.py``.
@@ -84,8 +119,7 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
     :param line: The line without its newline and color codes.
     :type line: str
 
-    :param is_cut: The line was longer than ``WRAPPER_MAX_LINE_LENGTH`` and
-        was cut.
+    :param is_cut: The line was too long and was cut.
     :type is_cut: bool
     """
 
@@ -111,12 +145,15 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
 
     # patch puts the location of the tool in the record, repr stops fake log lines
     loguru.logger.patch(lambda record: record.update(origin)).log(
-        level, "{!r}{}", message, " [line cut]" if is_cut else ""
+        level, "{!r}{}", message, " [truncated]" if is_cut else ""
     )
 
 
 def _forwardProcessOutput(
-    process_name: str, output: typing.IO[bytes], ready: threading.Event
+    process_name: str,
+    output: typing.IO[bytes],
+    ready: threading.Event,
+    limited_process: subprocess.Popen[bytes] | None,
 ) -> None:
     """
     Log the output of a tool or proxy process line by line until its pipe
@@ -130,13 +167,33 @@ def _forwardProcessOutput(
 
     :param ready: Event set when the process sends ``WRAPPER_READY_MARKER``.
     :type ready: threading.Event
+
+    :param limited_process: Process killed when it writes more than its log
+        budget, ``None`` for no budget.
+    :type limited_process: subprocess.Popen[bytes] | None
     """
 
+    budget: _LogBudget | None = None if limited_process is None else _LogBudget()
+    is_over_budget: bool = False
+
     while raw_line := output.readline(WRAPPER_MAX_LINE_LENGTH):
+        # Still read to the end, so the process never blocks on a full pipe
+        if is_over_budget:
+            continue
+        # Counted before the rest of a long line is read, so an endless line is
+        # caught too
+        if budget is not None:
+            is_over_budget = not budget.spend(len(raw_line))
+
         is_cut: bool = len(raw_line) == WRAPPER_MAX_LINE_LENGTH and not (
             raw_line.endswith(b"\n")
         )
-        if is_cut:
+        # The line that goes over the budget is still logged, to show what flooded
+        if is_over_budget:
+            if len(raw_line) > WRAPPER_LOG_BUDGET:
+                raw_line = raw_line[:WRAPPER_LOG_BUDGET]
+                is_cut = True
+        elif is_cut:
             # Throw away the rest of the cut line, so it is not logged as new lines
             while (rest := output.readline(WRAPPER_MAX_LINE_LENGTH)) and not (
                 rest.endswith(b"\n")
@@ -148,8 +205,18 @@ def _forwardProcessOutput(
         )
         if line == WRAPPER_READY_MARKER:
             ready.set()
-            continue
-        _logToolLine(process_name, line, is_cut)
+        else:
+            _logToolLine(process_name, line, is_cut)
+
+        if limited_process is not None and is_over_budget:
+            loguru.logger.error(
+                "Tool {!r} wrote more than {} KB to the log within {} s, killing it",
+                process_name,
+                WRAPPER_LOG_BUDGET // 1024,
+                WRAPPER_LOG_WINDOW,
+            )
+            if limited_process.poll() is None:
+                _signalProcessGroup(limited_process, signal.SIGKILL)
 
 
 def _signalProcessGroup(
@@ -333,6 +400,7 @@ def waitForExit(
     label: str,
     log_name: str,
     stopping: threading.Event,
+    has_log_budget: bool = False,
 ) -> bool:
     """
     Log the output of a tool or proxy process until it ends, then kill what
@@ -355,6 +423,10 @@ def waitForExit(
     :param stopping: Set when the process is being stopped for good.
     :type stopping: threading.Event
 
+    :param has_log_budget: Kill the process when it writes more than its log
+        budget.
+    :type has_log_budget: bool
+
     :return: True when the process was ready before it ended.
     :rtype: bool
     """
@@ -362,7 +434,12 @@ def waitForExit(
     # Own thread, so the end is noticed while the pipe is still open
     output_thread: threading.Thread = threading.Thread(
         target=_forwardProcessOutput,
-        args=(log_name, typing.cast(typing.IO[bytes], process.stdout), ready),
+        args=(
+            log_name,
+            typing.cast(typing.IO[bytes], process.stdout),
+            ready,
+            process if has_log_budget else None,
+        ),
         name=f"output-{log_name}",
         daemon=True,
     )
@@ -599,7 +676,12 @@ def _watchToolProcess(
 
     tool_name: str = tool_meta.tool.name
     was_ready: bool = waitForExit(
-        process, ready, f"Tool {tool_name!r}", tool_name, tool_meta.stopping
+        process,
+        ready,
+        f"Tool {tool_name!r}",
+        tool_name,
+        tool_meta.stopping,
+        has_log_budget=True,
     )
 
     with tool_meta.start_lock:

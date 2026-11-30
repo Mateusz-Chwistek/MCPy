@@ -14,6 +14,12 @@ services:
         memswap_limit: 4g
         # Processes and threads together
         pids_limit: 2048
+        # Docker keeps its own copy of the console output, without a limit by default
+        logging:
+            driver: json-file
+            options:
+                max-size: 10m
+                max-file: "10"
         cap_add:
             # For the iptables rules that keep tools away from the services in the container
             - NET_ADMIN

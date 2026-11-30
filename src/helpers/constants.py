@@ -105,6 +105,17 @@ WRAPPER_STOP_TIMEOUT: int = 5
 # Bytes, longer output lines of a process are cut
 WRAPPER_MAX_LINE_LENGTH: int = 65536
 
+# Seconds over which the log output of a tool process is counted
+WRAPPER_LOG_WINDOW: int = 60
+
+# Bytes a tool process may write to the log within WRAPPER_LOG_WINDOW, more and it
+# is killed. The line that goes over it is logged cut to this length. Below
+# WRAPPER_MAX_LINE_LENGTH, so a line longer than that is always over it
+WRAPPER_LOG_BUDGET: int = 50 * 1024
+
+# Bytes a shorter line counts as, because the runner adds its own text to every line
+WRAPPER_LOG_MIN_LINE_SIZE: int = 200
+
 #################### Proxy (MCPy_proxy.py) ####################
 
 # Script started as the proxy process, next to MCPy_runner.py
@@ -261,7 +272,7 @@ LOG_VERBOSE_LEVELS: dict[str, str | None] = {
 LOG_ROTATION_SIZE: str = "10 MB"
 
 # Number of old log files kept after rotation
-LOG_KEEP_LAST_LOGS: int = 5
+LOG_KEEP_LAST_LOGS: int = 10
 
 # False keeps variable values, secrets included, out of tracebacks
 LOG_DIAGNOSE: bool = False

@@ -22,25 +22,22 @@ def getSocketPath(user_name: str) -> pathlib.Path:
     return pathlib.Path(SOCKETS_DIR) / f"{user_name}{SOCKETS_SUFFIX}"
 
 
-def createUnixSocket(socket_path: pathlib.Path, owner: str) -> socket.socket:
+def createUnixSocket(socket_path: pathlib.Path) -> socket.socket:
     """
-    Create a listening unix socket owned by ``owner`` and ``SOCKETS_GROUP``,
-    which only the owner, the group and root can connect to.
+    Create a listening unix socket owned by ``root`` and ``SOCKETS_GROUP``,
+    which only the group and root can connect to.
 
     A stale socket file left by a previous run is replaced.
 
     :param socket_path: Path of the socket file.
     :type socket_path: pathlib.Path
 
-    :param owner: User that owns the socket file.
-    :type owner: str
-
     :return: The bound, listening socket.
     :rtype: socket.socket
 
     :raises OSError: When the socket cannot be created, bound or given its
         owner and mode.
-    :raises LookupError: When ``owner`` or ``SOCKETS_GROUP`` does not exist.
+    :raises LookupError: When ``SOCKETS_GROUP`` does not exist.
     """
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,7 +50,8 @@ def createUnixSocket(socket_path: pathlib.Path, owner: str) -> socket.socket:
     try:
         server_socket.bind(str(socket_path))
 
-        shutil.chown(socket_path, user=owner, group=SOCKETS_GROUP)
+        # Never a tool: an owner could change the mode and let other tools connect
+        shutil.chown(socket_path, user="root", group=SOCKETS_GROUP)
         socket_path.chmod(SOCKETS_FILE_MODE)
 
         server_socket.listen()
@@ -64,7 +62,7 @@ def createUnixSocket(socket_path: pathlib.Path, owner: str) -> socket.socket:
         socket_path.unlink(missing_ok=True)
         raise
 
-    loguru.logger.info("Listening on {} (owner: {!r})", socket_path, owner)
+    loguru.logger.info("Listening on {}", socket_path)
     return server_socket
 
 

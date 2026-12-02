@@ -254,7 +254,7 @@ SOCKETS_SUFFIX: str = ".sock"
 # Group of every socket, the proxy runs in it
 SOCKETS_GROUP: str = "mcpy"
 
-# Only the owner and the group can connect
+# Owner root, so only root and the group can connect
 SOCKETS_FILE_MODE: int = 0o660
 
 #################### Logs ####################

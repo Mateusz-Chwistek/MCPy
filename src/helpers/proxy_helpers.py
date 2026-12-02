@@ -229,7 +229,7 @@ class ProxyManager:
         """
 
         channel_socket: socket.socket = createUnixSocket(
-            pathlib.Path(PROXY_RUNNER_SOCKET), "root"
+            pathlib.Path(PROXY_RUNNER_SOCKET)
         )
         self._channel_socket = channel_socket
         threading.Thread(

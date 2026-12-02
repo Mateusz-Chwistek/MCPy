@@ -56,9 +56,7 @@ def startTool(tool_meta: ToolMeta) -> None:
     :raises RuntimeError: When the process ends or is not ready in time.
     """
 
-    tool_meta.listen_socket = createUnixSocket(
-        getSocketPath(tool_meta.user_name), tool_meta.user_name
-    )
+    tool_meta.listen_socket = createUnixSocket(getSocketPath(tool_meta.user_name))
     try:
         startToolProcess(tool_meta)
     except Exception:

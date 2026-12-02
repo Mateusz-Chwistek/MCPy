@@ -453,6 +453,8 @@ class ProxyTool(fastmcp.tools.Tool):
     socket_path: str
     # Seconds, None for no timeout
     call_timeout: int | None = None
+    # False when a call interrupted by the end of the process must not run again
+    resend_calls: bool = True
 
     _states: ToolStates = pydantic.PrivateAttr()
     _channel: RunnerChannel = pydantic.PrivateAttr()
@@ -491,6 +493,7 @@ class ProxyTool(fastmcp.tools.Tool):
             tool_id=entry["id"],
             socket_path=entry["socket"],
             call_timeout=entry["timeout"],
+            resend_calls=entry["resend"],
         )
         tool._states = states
         tool._channel = channel
@@ -569,8 +572,8 @@ class ProxyTool(fastmcp.tools.Tool):
 
         :raises ToolError: When the tool is unavailable, does not come back
             after a restart, hits its timeout, cannot be reached, sends a too
-            large response or ends more than ``PROXY_MAX_CALL_RESENDS`` times
-            during the call.
+            large response or ends during the call and the call is not sent
+            again.
         """
 
         resend_count: int = 0
@@ -647,6 +650,18 @@ class ProxyTool(fastmcp.tools.Tool):
                     logger.error("Calling tool %r failed: %r", self.name, error)
                     raise fastmcp.exceptions.ToolError(
                         f"Calling tool {self.name!r} failed",
+                        log_level=_DUPLICATE_LOG_LEVEL,
+                    ) from None
+
+                if not self.resend_calls:
+                    logger.error(
+                        "Tool %r ended during a call, which its manifest does not "
+                        "allow to send again",
+                        self.name,
+                    )
+                    raise fastmcp.exceptions.ToolError(
+                        f"Tool {self.name!r} ended during this call, which is not "
+                        "sent again. It may have been partly executed",
                         log_level=_DUPLICATE_LOG_LEVEL,
                     ) from None
 

@@ -43,13 +43,15 @@ class Tool:
     limits: dict[str, int]
     # Only TCP port the tool may bind, None for no port at all
     port: int | None
+    # False when a call interrupted by the end of the process must not run again
+    resend: bool
 
     def getToolAsDict(self) -> dict[str, typing.Any]:
         """
         Build the tool definition sent to the proxy.
 
-        :return: The id, name, description, parameters and timeout of the
-            tool.
+        :return: The id, name, description, parameters, timeout and resend setting
+            of the tool.
         :rtype: dict[str, Any]
         """
 
@@ -59,6 +61,7 @@ class Tool:
             "description": self.description,
             "parameters": self.parameters,
             "timeout": self.timeout,
+            "resend": self.resend,
         }
 
 
@@ -86,7 +89,11 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
         raise TypeError("manifest must be a JSON object")
 
     required_keys: list[tuple[str, type]] = [("description", str), ("parameters", dict)]
-    optional_keys: list[tuple[str, type]] = [("timeout", int), ("port", int)]
+    optional_keys: list[tuple[str, type]] = [
+        ("timeout", int),
+        ("port", int),
+        ("resend", bool),
+    ]
 
     key: str
     key_type: type
@@ -279,6 +286,8 @@ def listTools() -> list[Tool]:
                     tool_file,
                     _buildLimits(tool_dir.name, tool_manifest_parsed.get("limits")),
                     tool_manifest_parsed.get("port"),
+                    # A missing key and null both mean True
+                    tool_manifest_parsed.get("resend") is not False,
                 )
             )
             loguru.logger.info("Found tool {!r} (id {})", tool_dir.name, tool_id)

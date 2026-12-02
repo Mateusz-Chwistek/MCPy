@@ -3,8 +3,8 @@ import logging
 # fastmcp comes with the server, it does not belong in requirements.txt
 from fastmcp.exceptions import ToolError
 
-# A bigger tool: manifest.json with "timeout", "port" and "limits", requirements.txt
-# with its own packages, a web panel and code split into a helpers folder.
+# A bigger tool: manifest.json with "timeout", "resend", "port" and "limits",
+# requirements.txt with its own packages, a web panel and code split into a helpers folder.
 # Import your own modules with relative imports (the leading dot)
 from .helpers import panel, storage
 
@@ -16,7 +16,10 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 
 # Called on every tool call. It must finish within the "timeout" of manifest.json,
-# otherwise the whole tool process is restarted, its panel included
+# otherwise the whole tool process is restarted, its panel included.
+# "resend": true (the default) lets the server run a call again when the process
+# ended in the middle of it. Set it to false when running twice would do harm, e.g.
+# for a tool that sends a message. Reading a text twice does none
 def runTool() -> str:
     """
     Return the greeting text, as last set in the panel.

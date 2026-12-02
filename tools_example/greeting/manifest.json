@@ -1,6 +1,7 @@
 {
     "description": "Returns the greeting text. The text is set in the web panel of the tool and kept across restarts.",
     "timeout": 10,
+    "resend": true,
     "port": 8001,
     "limits": {
         "memory_mb": 2048,

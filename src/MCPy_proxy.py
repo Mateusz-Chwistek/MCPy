@@ -390,8 +390,31 @@ class ProxyTool(fastmcp.tools.Tool):
                 httpx_client_factory=_createHttpClientFactory(self.socket_path),
             )
         )
+        is_log_reported: bool = False
+
+        async def reportToolLog(
+            message: mcp.types.LoggingMessageNotificationParams,
+        ) -> None:
+            """
+            Report that the tool sent a log message over MCP, without its content.
+
+            :param message: The log message of the tool.
+            :type message: mcp.types.LoggingMessageNotificationParams
+            """
+
+            nonlocal is_log_reported
+            # Once per call, the proxy has no log budget a flood could run into
+            if not is_log_reported:
+                is_log_reported = True
+                logger.warning(
+                    "Tool %r tried to send a log message to the proxy, dropped",
+                    self.name,
+                )
+
         # 0 turns off the timeout of the handshake, a busy tool may answer late
-        async with fastmcp.Client(transport, init_timeout=0) as client:
+        async with fastmcp.Client(
+            transport, init_timeout=0, log_handler=reportToolLog
+        ) as client:
             return await client.call_tool_mcp(self.name, arguments)
 
     async def run(self, arguments: dict[str, typing.Any]) -> fastmcp.tools.ToolResult:

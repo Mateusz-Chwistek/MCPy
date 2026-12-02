@@ -14,6 +14,7 @@ import loguru
 
 from .constants import (
     LOG_ANSI_ESCAPE_PATTERN,
+    LOG_ORIGIN_PATTERN,
     TOOLS_DATA_DIR,
     TOOLS_DATA_DIR_MODE,
     TOOLS_ENVIRONMENT,
@@ -43,6 +44,9 @@ _WRAPPER_PATH: pathlib.Path = (
 
 # Terminal color codes, removed from a line before it is logged
 _ANSI_ESCAPE_REGEX: re.Pattern[str] = re.compile(LOG_ANSI_ESCAPE_PATTERN)
+
+# Origin of a record, a record with any other is logged with the tool name only
+_ORIGIN_REGEX: re.Pattern[str] = re.compile(LOG_ORIGIN_PATTERN)
 
 # One escape written by writeMessage in MCPy_common.py, \\ or \n
 _MESSAGE_ESCAPE_REGEX: re.Pattern[str] = re.compile(r"\\(.)")
@@ -135,12 +139,12 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
     if len(fields) == 3 and fields[0] in _LOG_LEVELS:
         level = fields[0]
         message = _unescapeMessage(fields[2])
-        origin_fields: list[str] = fields[1].rsplit(":", 2)
-        if len(origin_fields) == 3 and origin_fields[2].isdigit():
+        origin_match: re.Match[str] | None = _ORIGIN_REGEX.fullmatch(fields[1])
+        if origin_match is not None:
             origin = {
-                "name": f"{tool_name}/{origin_fields[0]}",
-                "function": origin_fields[1],
-                "line": int(origin_fields[2]),
+                "name": f"{tool_name}/{origin_match[1]}",
+                "function": origin_match[2],
+                "line": int(origin_match[3]),
             }
 
     # patch puts the location of the tool in the record, repr stops fake log lines

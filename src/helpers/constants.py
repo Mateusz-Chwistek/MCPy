@@ -257,6 +257,10 @@ LOG_DIR_MODE: int = 0o700
 # Terminal color codes, removed from tool output before it is logged
 LOG_ANSI_ESCAPE_PATTERN: str = r"\x1b\[[0-9;?]*[ -/]*[@-~]"
 
+# Origin logger:function:line of a record of a tool. Spaces and control characters
+# are left out, so a tool cannot write text that looks like part of another line
+LOG_ORIGIN_PATTERN: str = r"([\w.<>-]{1,100}):([\w<>]{1,100}):([0-9]{1,9})"
+
 # Level of the log file
 LOG_LEVEL: str = "INFO"
 

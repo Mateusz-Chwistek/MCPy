@@ -1,5 +1,9 @@
 import time
 from datetime import datetime
+from typing import Annotated
+
+# pydantic comes with the server, no requirements.txt is needed for it
+from pydantic import Field
 
 # This is the smallest possible tool: a folder with manifest.json and tool.py.
 # The folder name is the tool name. The model sees only the description and the
@@ -9,8 +13,9 @@ from datetime import datetime
 # Every tool needs a runTool function. Its arguments are the parameters of
 # manifest.json, and what it returns is the answer the model gets. A raised
 # exception reaches the model as an error. This manifest has no "timeout", so the
-# server never cuts a call off
-def runTool(seconds: float) -> str:
+# server never cuts a call off. Limits such as "maximum" in manifest.json only tell
+# the model, the ones in the signature are enforced
+def runTool(seconds: Annotated[float, Field(ge=0, le=60)]) -> str:
     """
     Wait, then report the current date and time.
 

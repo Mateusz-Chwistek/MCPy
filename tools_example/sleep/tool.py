@@ -12,9 +12,10 @@ from pydantic import Field
 
 # Every tool needs a runTool function. Its arguments are the parameters of
 # manifest.json, and what it returns is the answer the model gets. A raised
-# exception reaches the model as an error. This manifest has no "timeout", so the
-# server never cuts a call off. Limits such as "maximum" in manifest.json only tell
-# the model, the ones in the signature are enforced
+# exception reaches the model as an error without its message, see the greeting
+# example for ToolError. This manifest has no "timeout", so the server never cuts a
+# call off. Limits such as "maximum" in manifest.json only tell the model, the ones
+# in the signature are enforced
 def runTool(seconds: Annotated[float, Field(ge=0, le=60)]) -> str:
     """
     Wait, then report the current date and time.

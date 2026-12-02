@@ -1,5 +1,8 @@
 import logging
 
+# fastmcp comes with the server, it does not belong in requirements.txt
+from fastmcp.exceptions import ToolError
+
 # A bigger tool: manifest.json with "timeout", "port" and "limits", requirements.txt
 # with its own packages, a web panel and code split into a helpers folder.
 # Import your own modules with relative imports (the leading dot)
@@ -20,7 +23,16 @@ def runTool() -> str:
 
     :return: The greeting text.
     :rtype: str
+
+    :raises ToolError: When the greeting text is empty.
     """
+
+    # Of any other exception the model only learns that the call failed. The message
+    # of a ToolError reaches it, so use it to say what went wrong and what to do
+    if not storage.greeting_text.strip():
+        raise ToolError(
+            "The greeting text is empty, ask the user to set it in the web panel"
+        )
 
     logger.info("Returning the greeting text")
     return storage.greeting_text

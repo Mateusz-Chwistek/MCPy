@@ -245,6 +245,9 @@ def loadTool(
         name=tool_name,
         # Accepts slightly malformed arguments of small models, e.g. "5" for a number
         strict_input_validation=False,
+        # The message of an exception may hold paths or data of the tool, a client
+        # gets a message only from a ToolError
+        mask_error_details=True,
     )
     try:
         tool: fastmcp.tools.Tool = fastmcp.tools.Tool.from_function(

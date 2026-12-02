@@ -281,14 +281,142 @@ class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier):
         )
 
 
+class _ResponseTooLargeError(Exception):
+    """
+    A tool sent more than ``PROXY_MAX_TOOL_RESPONSE_LENGTH`` during one call.
+    """
+
+
+class _ResponseLimit:
+    """
+    Count of the bytes a tool sends during one call.
+
+    Notes:
+        Going over the limit expires ``scope``, which must surround the call. So the
+        call ends even when the client library would keep waiting for a response.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start a count at zero.
+        """
+
+        # No deadline of its own, only going over the limit expires it
+        self.scope: asyncio.Timeout = asyncio.timeout(None)
+        self.is_exceeded: bool = False
+        self._length: int = 0
+
+    def count(self, length: int) -> None:
+        """
+        Add received bytes to the count.
+
+        :param length: Number of bytes received.
+        :type length: int
+
+        :raises _ResponseTooLargeError: When the count is over the limit.
+        """
+
+        self._length += length
+        if self._length <= constants.PROXY_MAX_TOOL_RESPONSE_LENGTH:
+            return
+        # An expired scope cannot be set again
+        if not self.is_exceeded:
+            self.is_exceeded = True
+            self.scope.reschedule(asyncio.get_running_loop().time())
+        raise _ResponseTooLargeError
+
+
+class _LimitedStream(httpx2.AsyncByteStream):
+    """
+    Body of a response of a tool, counted while it is received.
+    """
+
+    def __init__(self, stream: httpx2.AsyncByteStream, limit: _ResponseLimit) -> None:
+        """
+        Wrap the body of one response.
+
+        :param stream: The body to read.
+        :type stream: httpx2.AsyncByteStream
+
+        :param limit: Count of the call.
+        :type limit: _ResponseLimit
+        """
+
+        self._stream: httpx2.AsyncByteStream = stream
+        self._limit: _ResponseLimit = limit
+
+    async def __aiter__(self) -> collections.abc.AsyncIterator[bytes]:
+        """
+        Read the body in chunks.
+
+        :return: The chunks of the body.
+        :rtype: AsyncIterator[bytes]
+
+        :raises _ResponseTooLargeError: When the call is over its limit.
+        """
+
+        chunk: bytes
+        async for chunk in self._stream:
+            self._limit.count(len(chunk))
+            yield chunk
+
+    async def aclose(self) -> None:
+        """
+        Close the body.
+        """
+
+        await self._stream.aclose()
+
+
+class _LimitedTransport(httpx2.AsyncHTTPTransport):
+    """
+    HTTP transport to one tool socket that limits what the tool sends.
+    """
+
+    def __init__(self, socket_path: str, limit: _ResponseLimit) -> None:
+        """
+        Create the transport of one call.
+
+        :param socket_path: Unix socket of the tool.
+        :type socket_path: str
+
+        :param limit: Count of the call.
+        :type limit: _ResponseLimit
+        """
+
+        super().__init__(uds=socket_path)
+        self._limit: _ResponseLimit = limit
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        """
+        Send one request and limit the body of its response.
+
+        :param request: The request to send.
+        :type request: httpx2.Request
+
+        :return: The response, its body counted while it is read.
+        :rtype: httpx2.Response
+        """
+
+        response: httpx2.Response = await super().handle_async_request(request)
+        # A compressed body would unpack to far more than what is counted, so it is
+        # never unpacked
+        response.headers.pop("content-encoding", None)
+        response.stream = _LimitedStream(response.stream, self._limit)
+        return response
+
+
 def _createHttpClientFactory(
-    socket_path: str,
+    socket_path: str, limit: _ResponseLimit
 ) -> collections.abc.Callable[..., httpx2.AsyncClient]:
     """
     Build the factory of HTTP clients that connect to one tool socket.
 
     :param socket_path: Unix socket of the tool.
     :type socket_path: str
+
+    :param limit: Count of what the tool sends during the call.
+    :type limit: _ResponseLimit
 
     :return: Factory taking the keyword arguments fastmcp passes.
     :rtype: Callable[..., httpx2.AsyncClient]
@@ -308,7 +436,7 @@ def _createHttpClientFactory(
         # No read timeout, the call has the timeout of its manifest
         kwargs.pop("timeout", None)
         return httpx2.AsyncClient(
-            transport=httpx2.AsyncHTTPTransport(uds=socket_path),
+            transport=_LimitedTransport(socket_path, limit),
             timeout=httpx2.Timeout(constants.PROXY_CONNECT_TIMEOUT, read=None),
             **kwargs,
         )
@@ -380,14 +508,17 @@ class ProxyTool(fastmcp.tools.Tool):
         :return: The result as the tool returned it, errors included.
         :rtype: mcp.types.CallToolResult
 
+        :raises _ResponseTooLargeError: When the tool sends more than
+            ``PROXY_MAX_TOOL_RESPONSE_LENGTH``.
         :raises Exception: When the connection to the tool cannot be opened
             or breaks.
         """
 
+        limit: _ResponseLimit = _ResponseLimit()
         transport: fastmcp.client.transports.StreamableHttpTransport = (
             fastmcp.client.transports.StreamableHttpTransport(
                 _TOOL_URL,
-                httpx_client_factory=_createHttpClientFactory(self.socket_path),
+                httpx_client_factory=_createHttpClientFactory(self.socket_path, limit),
             )
         )
         is_log_reported: bool = False
@@ -411,11 +542,20 @@ class ProxyTool(fastmcp.tools.Tool):
                     self.name,
                 )
 
-        # 0 turns off the timeout of the handshake, a busy tool may answer late
-        async with fastmcp.Client(
-            transport, init_timeout=0, log_handler=reportToolLog
-        ) as client:
-            return await client.call_tool_mcp(self.name, arguments)
+        try:
+            # 0 turns off the timeout of the handshake, a busy tool may answer late
+            async with (
+                limit.scope,
+                fastmcp.Client(
+                    transport, init_timeout=0, log_handler=reportToolLog
+                ) as client,
+            ):
+                return await client.call_tool_mcp(self.name, arguments)
+        except Exception:
+            # The library may report the cut off response as any other error
+            if limit.is_exceeded:
+                raise _ResponseTooLargeError from None
+            raise
 
     async def run(self, arguments: dict[str, typing.Any]) -> fastmcp.tools.ToolResult:
         """
@@ -428,8 +568,9 @@ class ProxyTool(fastmcp.tools.Tool):
         :rtype: fastmcp.tools.ToolResult
 
         :raises ToolError: When the tool is unavailable, does not come back
-            after a restart, hits its timeout, cannot be reached or ends more
-            than ``PROXY_MAX_CALL_RESENDS`` times during the call.
+            after a restart, hits its timeout, cannot be reached, sends a too
+            large response or ends more than ``PROXY_MAX_CALL_RESENDS`` times
+            during the call.
         """
 
         resend_count: int = 0
@@ -467,6 +608,19 @@ class ProxyTool(fastmcp.tools.Tool):
             try:
                 async with timeout_scope:
                     result: mcp.types.CallToolResult = await self._forward(arguments)
+            except _ResponseTooLargeError:
+                limit_mb: int = constants.PROXY_MAX_TOOL_RESPONSE_LENGTH // 1048576
+                logger.error(
+                    "Tool %r sent more than %d MB during a call, which is dropped",
+                    self.name,
+                    limit_mb,
+                )
+                # A text result is sent twice, so it can only have half of the limit
+                raise fastmcp.exceptions.ToolError(
+                    f"The response of tool {self.name!r} is larger than "
+                    f"{limit_mb // 2} MB",
+                    log_level=_DUPLICATE_LOG_LEVEL,
+                ) from None
             except Exception as error:  # noqa: BLE001
                 if timeout_scope.expired():
                     logger.warning(

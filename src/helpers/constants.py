@@ -154,6 +154,10 @@ PROXY_MAX_CALL_RESENDS: int = 1
 # Seconds to open the connection to a tool
 PROXY_CONNECT_TIMEOUT: int = 10
 
+# Bytes a tool may send to the proxy during one call. The proxy needs about five times
+# as much memory to read them. A text result is sent twice, so it may have about half
+PROXY_MAX_TOOL_RESPONSE_LENGTH: int = 10 * 1024 * 1024
+
 # Bytes, longest message of the runner
 PROXY_MAX_MESSAGE_LENGTH: int = 16777216
 

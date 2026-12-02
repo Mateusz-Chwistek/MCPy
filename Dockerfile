@@ -9,8 +9,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
+# A lock file with the hashes of every package, generated from requirements.in
 COPY requirements.txt .
-RUN uv pip install --system --no-cache -r requirements.txt
+RUN uv pip install --system --no-cache --require-hashes -r requirements.txt
 
 # Constraints of every tool install, so packages of a tool fit the ones of the server
 RUN uv pip freeze --system > server_constraints.txt

@@ -202,3 +202,33 @@ def createUserDir(path: pathlib.Path, user_name: str, mode: int) -> None:
     path.mkdir(parents=True, exist_ok=True)
     shutil.chown(path, user=user_name, group=user_name)
     path.chmod(mode)
+
+
+def createDataDir(path: pathlib.Path, user_name: str, mode: int) -> None:
+    """
+    Create the data folder of a tool if missing, owned by ``root`` with the
+    group of the tool, and set its mode.
+
+    The tool does not own the folder, so it cannot change its mode. Files
+    already inside keep their owner and mode.
+
+    :param path: Folder to create.
+    :type path: pathlib.Path
+
+    :param user_name: Tool user whose group gets the folder.
+    :type user_name: str
+
+    :param mode: Permission bits of the folder, e.g. ``0o770``.
+    :type mode: int
+
+    :raises OSError: When the path is a symbolic link, or the folder cannot be
+        created or given its owner and mode.
+    :raises LookupError: When the group does not exist.
+    """
+
+    # chown and chmod would follow a link a tool left here and give it the target
+    if path.is_symlink():
+        raise OSError(f"{path} is a symbolic link, refusing to use it")
+    path.mkdir(parents=True, exist_ok=True)
+    shutil.chown(path, user="root", group=user_name)
+    path.chmod(mode)

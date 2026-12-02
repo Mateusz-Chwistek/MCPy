@@ -17,6 +17,8 @@ from .constants import (
     LOG_ORIGIN_PATTERN,
     TOOLS_DATA_DIR,
     TOOLS_DATA_DIR_MODE,
+    TOOLS_DATA_HOLDER_MODE,
+    TOOLS_DATA_SUBDIR,
     TOOLS_ENVIRONMENT,
     WRAPPER_FILE,
     WRAPPER_LOG_BUDGET,
@@ -31,7 +33,7 @@ from .constants import (
     WRAPPER_STOP_TIMEOUT,
 )
 from .tools_meta import ToolMeta
-from .users_helpers import createUserDir
+from .users_helpers import createDataDir
 
 #################### Wrapper ####################
 
@@ -756,7 +758,8 @@ def _spawnToolProcess(
     if listen_socket is None:
         raise ValueError(f"Tool {tool_name!r} has no socket")
 
-    data_dir: pathlib.Path = pathlib.Path(TOOLS_DATA_DIR) / tool_meta.user_name
+    data_holder: pathlib.Path = pathlib.Path(TOOLS_DATA_DIR) / tool_meta.user_name
+    data_dir: pathlib.Path = data_holder / TOOLS_DATA_SUBDIR
     # The interpreter of the server, which the tool user cannot change
     command: list[str] = buildWrapperCommand(
         sys.executable,
@@ -780,7 +783,9 @@ def _spawnToolProcess(
         if tool_meta.stopping.is_set():
             raise ToolStoppingError("the tool is being stopped")
 
-        createUserDir(data_dir, tool_meta.user_name, TOOLS_DATA_DIR_MODE)
+        # The outer one first, so the tool cannot swap the inner one meanwhile
+        createDataDir(data_holder, tool_meta.user_name, TOOLS_DATA_HOLDER_MODE)
+        createDataDir(data_dir, tool_meta.user_name, TOOLS_DATA_DIR_MODE)
         process: subprocess.Popen[bytes] = spawnWrapperProcess(
             command,
             tool_meta.user_name,

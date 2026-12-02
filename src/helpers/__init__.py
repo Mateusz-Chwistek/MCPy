@@ -51,6 +51,8 @@ from .constants import (
     TOOLS_CODE_DIR_MODE,
     TOOLS_DATA_DIR,
     TOOLS_DATA_DIR_MODE,
+    TOOLS_DATA_HOLDER_MODE,
+    TOOLS_DATA_SUBDIR,
     TOOLS_DEFAULT_LIMITS,
     TOOLS_DIR,
     TOOLS_ENVIRONMENT,
@@ -100,7 +102,7 @@ from .tools_helpers import (
     listTools,
 )
 from .tools_meta import ToolMeta
-from .users_helpers import createToolUser, createUserDir
+from .users_helpers import createDataDir, createToolUser, createUserDir
 
 __all__ = [
     "DEPENDENCIES_CACHE_DIR",
@@ -155,6 +157,8 @@ __all__ = [
     "TOOLS_CODE_DIR_MODE",
     "TOOLS_DATA_DIR",
     "TOOLS_DATA_DIR_MODE",
+    "TOOLS_DATA_HOLDER_MODE",
+    "TOOLS_DATA_SUBDIR",
     "TOOLS_DEFAULT_LIMITS",
     "TOOLS_DIR",
     "TOOLS_ENVIRONMENT",
@@ -191,6 +195,7 @@ __all__ = [
     "checkToolsDirPrivate",
     "closeUnixSocket",
     "copyToolCode",
+    "createDataDir",
     "createTcpSockets",
     "createToolUser",
     "createUnixSocket",

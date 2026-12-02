@@ -32,11 +32,18 @@ TOOLS_MIN_PORT: int = 1024
 # Recommended tool names, others only log a warning
 TOOLS_NAME_PATTERN: str = r"^[A-Za-z0-9_.-]{1,128}$"
 
-# Data folders of the tools, also their working directory, HOME and TMPDIR
+# Data of the tools, in <TOOLS_DATA_DIR>/<user name>/<TOOLS_DATA_SUBDIR>. The inner
+# folder is the working directory, HOME and TMPDIR of the tool
 TOOLS_DATA_DIR: str = "/app_store/tool_data"
+TOOLS_DATA_SUBDIR: str = "data"
 
-# Only the tool user can enter its data folder
-TOOLS_DATA_DIR_MODE: int = 0o700
+# Owner root, group the tool user: the tool only passes through the outer folder.
+# Another tool can stat this folder, so nothing a tool does may change it
+TOOLS_DATA_HOLDER_MODE: int = 0o710
+
+# Owner root, group the tool user: the tool writes into its data folder but cannot
+# change its mode, so it cannot open it to other tools
+TOOLS_DATA_DIR_MODE: int = 0o770
 
 # Environment of everything run as a tool user, nothing from the runner
 TOOLS_ENVIRONMENT: dict[str, str] = {

@@ -862,6 +862,30 @@ def terminateProcesses(processes: list[subprocess.Popen[bytes]]) -> None:
             process.wait()
 
 
+def checkContainerSeccomp() -> None:
+    """
+    Make sure the container runs under a ``seccomp`` filter of its own runtime.
+
+    The filter of a tool is only the second line of defense. The profile of
+    the runtime denies far more system calls than the short list in
+    ``MCPy_common.py``.
+
+    :raises OSError: When ``/proc/self/status`` cannot be read or the process
+        runs without a ``seccomp`` filter.
+    """
+
+    with open("/proc/self/status", encoding="utf-8") as status_file:
+        status: str = status_file.read()
+
+    match: re.Match[str] | None = re.search(r"^Seccomp:\s*(\d+)$", status, re.MULTILINE)
+    if match is None or match.group(1) == "0":
+        raise OSError(
+            "The container runs without a seccomp profile, e.g. with "
+            "'seccomp=unconfined' or 'privileged: true'. Remove that option "
+            "so the profile of the runtime applies"
+        )
+
+
 def killToolProcess(tool_meta: ToolMeta, generation: int) -> bool:
     """
     Kill the process of a tool at the request of the proxy.

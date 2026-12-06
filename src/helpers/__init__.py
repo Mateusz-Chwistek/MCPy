@@ -84,7 +84,12 @@ from .constants import (
 from .dependencies_helpers import installToolDependencies
 from .logging_helpers import setupLogger
 from .network_helpers import isolateToolNetwork, warnAboutAbstractSockets
-from .process_helpers import killToolProcess, startToolProcess, stopToolProcesses
+from .process_helpers import (
+    checkContainerSeccomp,
+    killToolProcess,
+    startToolProcess,
+    stopToolProcesses,
+)
 from .proxy_helpers import ProxyManager
 from .registry_helpers import addToolUid, checkRegistry, findToolUid, getMaxToolUid
 from .settings_helpers import loadSettings
@@ -190,6 +195,7 @@ __all__ = [
     "Tool",
     "ToolMeta",
     "addToolUid",
+    "checkContainerSeccomp",
     "checkPortConflicts",
     "checkRegistry",
     "checkToolsDirPrivate",

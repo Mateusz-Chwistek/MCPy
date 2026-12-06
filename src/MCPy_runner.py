@@ -21,6 +21,7 @@ from helpers import (
     Tool,
     ToolMeta,
     addToolUid,
+    checkContainerSeccomp,
     checkPortConflicts,
     checkRegistry,
     checkToolsDirPrivate,
@@ -135,6 +136,12 @@ def main() -> None:
                 os.chmod(locked_dir, TOOLS_LOCKED_DIR_MODE)
     except OSError as error:
         loguru.logger.critical("Cannot close a folder shared by all users: {}", error)
+        sys.exit(1)
+
+    try:
+        checkContainerSeccomp()
+    except OSError as error:
+        loguru.logger.critical("{}", error)
         sys.exit(1)
 
     try:

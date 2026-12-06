@@ -39,6 +39,7 @@ from helpers import (
     setupLogger,
     startToolProcess,
     stopToolProcesses,
+    warnAboutAbstractSockets,
 )
 
 
@@ -163,6 +164,8 @@ def main() -> None:
             "Cannot isolate the network of the tools, is NET_ADMIN granted? {}", error
         )
         sys.exit(1)
+
+    warnAboutAbstractSockets()
 
     try:
         checkRegistry()

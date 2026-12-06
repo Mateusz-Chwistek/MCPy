@@ -136,17 +136,11 @@ _SECCOMP_FILTER_FLAG_TSYNC: int = 1
 
 #################### Landlock ####################
 
-# x86_64 number of landlock_create_ruleset()
-_SYSCALL_LANDLOCK_CREATE_RULESET: int = 444
-
 # x86_64 number of landlock_add_rule()
 _SYSCALL_LANDLOCK_ADD_RULE: int = 445
 
 # x86_64 number of landlock_restrict_self()
 _SYSCALL_LANDLOCK_RESTRICT_SELF: int = 446
-
-# landlock_create_ruleset() flag that returns the ABI version instead of a ruleset
-_LANDLOCK_CREATE_RULESET_VERSION: int = 1
 
 # First ABI version that can restrict TCP ports, shipped with Linux 6.7
 _LANDLOCK_MIN_ABI: int = 4
@@ -157,6 +151,9 @@ _LANDLOCK_ACCESS_NET_BIND_TCP: int = 1
 # Rule type that allows access rights on one TCP port
 _LANDLOCK_RULE_NET_PORT: int = 2
 
+# Scope that stops connecting to abstract unix sockets of other domains
+_LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: int = 1
+
 
 class _LandlockRulesetAttr(ctypes.Structure):
     """
@@ -166,6 +163,7 @@ class _LandlockRulesetAttr(ctypes.Structure):
     _fields_ = [
         ("handled_access_fs", ctypes.c_uint64),
         ("handled_access_net", ctypes.c_uint64),
+        ("scoped", ctypes.c_uint64),
     ]
 
 
@@ -468,7 +466,9 @@ def blockNewProcesses() -> None:
 
 def restrictBinding(port: int | None) -> None:
     """
-    Stop the process from ever binding a TCP socket to any port but ``port``.
+    Stop the process from ever binding a TCP socket to any port but ``port``,
+    and, from ABI 6 on, from connecting to abstract unix sockets created
+    outside its own Landlock domain.
 
     Needs a process with one thread.
 
@@ -489,10 +489,10 @@ def restrictBinding(port: int | None) -> None:
     libc: ctypes.CDLL = ctypes.CDLL(None, use_errno=True)
 
     abi: int = libc.syscall(
-        ctypes.c_long(_SYSCALL_LANDLOCK_CREATE_RULESET),
+        ctypes.c_long(constants.LANDLOCK_SYSCALL_CREATE_RULESET),
         None,
         ctypes.c_size_t(0),
-        ctypes.c_uint32(_LANDLOCK_CREATE_RULESET_VERSION),
+        ctypes.c_uint32(constants.LANDLOCK_CREATE_RULESET_VERSION),
     )
     if abi < 0:
         raise OSError(
@@ -505,13 +505,22 @@ def restrictBinding(port: int | None) -> None:
             f"{_LANDLOCK_MIN_ABI} (Linux 6.7) or newer is needed"
         )
 
+    # An older kernel has no way to scope abstract unix sockets, the runner
+    # warns about it once at the start
+    can_scope: bool = abi >= constants.LANDLOCK_SCOPE_MIN_ABI
     ruleset: _LandlockRulesetAttr = _LandlockRulesetAttr(
-        0, _LANDLOCK_ACCESS_NET_BIND_TCP
+        0,
+        _LANDLOCK_ACCESS_NET_BIND_TCP,
+        _LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET if can_scope else 0,
+    )
+    # The scoped field is unknown to a kernel below ABI 6, so it is not passed
+    ruleset_size: int = (
+        ctypes.sizeof(ruleset) if can_scope else _LandlockRulesetAttr.scoped.offset
     )
     ruleset_fd: int = libc.syscall(
-        ctypes.c_long(_SYSCALL_LANDLOCK_CREATE_RULESET),
+        ctypes.c_long(constants.LANDLOCK_SYSCALL_CREATE_RULESET),
         ctypes.byref(ruleset),
-        ctypes.c_size_t(ctypes.sizeof(ruleset)),
+        ctypes.c_size_t(ruleset_size),
         ctypes.c_uint32(0),
     )
     if ruleset_fd < 0:

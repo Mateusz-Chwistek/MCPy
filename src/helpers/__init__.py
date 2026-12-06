@@ -83,7 +83,7 @@ from .constants import (
 )
 from .dependencies_helpers import installToolDependencies
 from .logging_helpers import setupLogger
-from .network_helpers import isolateToolNetwork
+from .network_helpers import isolateToolNetwork, warnAboutAbstractSockets
 from .process_helpers import killToolProcess, startToolProcess, stopToolProcesses
 from .proxy_helpers import ProxyManager
 from .registry_helpers import addToolUid, checkRegistry, findToolUid, getMaxToolUid
@@ -211,4 +211,5 @@ __all__ = [
     "setupLogger",
     "startToolProcess",
     "stopToolProcesses",
+    "warnAboutAbstractSockets",
 ]

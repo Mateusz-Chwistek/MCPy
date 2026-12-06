@@ -235,6 +235,17 @@ NETWORK_DOCKER_DNS: str = "127.0.0.11"
 # Seconds for one iptables command
 NETWORK_COMMAND_TIMEOUT: int = 30
 
+#################### Landlock ####################
+
+# x86_64 number of landlock_create_ruleset()
+LANDLOCK_SYSCALL_CREATE_RULESET: int = 444
+
+# landlock_create_ruleset() flag that returns the ABI version instead of a ruleset
+LANDLOCK_CREATE_RULESET_VERSION: int = 1
+
+# First ABI version that can scope abstract unix sockets, shipped with Linux 6.12
+LANDLOCK_SCOPE_MIN_ABI: int = 6
+
 #################### Settings ####################
 
 # Prefix of the environment variables of the server

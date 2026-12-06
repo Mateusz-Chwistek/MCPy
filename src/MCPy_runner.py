@@ -30,6 +30,7 @@ from helpers import (
     createTcpSockets,
     createToolUser,
     createUnixSocket,
+    dropNetworkAdmin,
     findToolUid,
     getMaxToolUid,
     getSocketPath,
@@ -169,6 +170,15 @@ def main() -> None:
     except (OSError, subprocess.SubprocessError) as error:
         loguru.logger.critical(
             "Cannot isolate the network of the tools, is NET_ADMIN granted? {}", error
+        )
+        sys.exit(1)
+
+    # Nothing needs it after the rules are set, and the runner stays root
+    try:
+        dropNetworkAdmin()
+    except OSError as error:
+        loguru.logger.critical(
+            "Cannot give up NET_ADMIN, is SETPCAP granted? {}", error
         )
         sys.exit(1)
 

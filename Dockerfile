@@ -18,13 +18,15 @@ RUN uv pip freeze --system > server_constraints.txt
 
 # Create proxy user and group so it can r/w tools sockets
 RUN groupadd --gid 48213 mcpy \
-    && useradd --uid 48213 --gid 48213 --no-log-init --create-home mcpy \
+    && useradd --uid 48213 --gid 48213 --no-log-init --create-home --shell /usr/sbin/nologin mcpy \
     && mkdir /app_store \
     # Tool users cannot enter it and only see their own copy
     && mkdir --mode=700 /app_private \
     # Shared temporary folders would let one tool fill the disk or
     # plant files for another
-    && chmod 755 /tmp /var/tmp /run/lock
+    && chmod 755 /tmp /var/tmp /run/lock \
+    # The runner starts no setuid program, so none of them is worth keeping
+    && find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod a-s {} +
 
 COPY src/ .
 

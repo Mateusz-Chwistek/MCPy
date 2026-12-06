@@ -83,7 +83,11 @@ from .constants import (
 )
 from .dependencies_helpers import installToolDependencies
 from .logging_helpers import setupLogger
-from .network_helpers import isolateToolNetwork, warnAboutAbstractSockets
+from .network_helpers import (
+    dropNetworkAdmin,
+    isolateToolNetwork,
+    warnAboutAbstractSockets,
+)
 from .process_helpers import (
     checkContainerSeccomp,
     killToolProcess,
@@ -206,6 +210,7 @@ __all__ = [
     "createToolUser",
     "createUnixSocket",
     "createUserDir",
+    "dropNetworkAdmin",
     "findToolUid",
     "getMaxToolUid",
     "getSocketPath",

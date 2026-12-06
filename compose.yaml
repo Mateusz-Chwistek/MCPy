@@ -20,9 +20,29 @@ services:
             options:
                 max-size: 10m
                 max-file: "10"
+        # Every capability is dropped, then only the ones the runner needs come back
+        cap_drop:
+            - ALL
         cap_add:
-            # For the iptables rules that keep tools away from the services in the container
+            # For the iptables rules that keep tools away from the services in the container.
+            # The runner gives it up as soon as the rules are set
             - NET_ADMIN
+            # To give up NET_ADMIN, which the runner then does for this one as well
+            - SETPCAP
+            # To hand the folders of a tool to its user
+            - CHOWN
+            # To read and write the files of tool users
+            - DAC_OVERRIDE
+            # To change the mode of files that belong to tool users
+            - FOWNER
+            # To create tool users and start their processes
+            - SETUID
+            - SETGID
+            # To stop the processes of tool users
+            - KILL
+        security_opt:
+            # No process of the container can gain rights through a setuid program
+            - no-new-privileges:true
         env_file:
             - path: ./config/.env
               required: false

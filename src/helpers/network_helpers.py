@@ -14,6 +14,44 @@ from .constants import (
     USERS_MIN_UID,
 )
 
+# x86_64 number of capget()
+_SYSCALL_CAPGET: int = 125
+
+# x86_64 number of capset()
+_SYSCALL_CAPSET: int = 126
+
+# Version of the capability structures that hold 64 capabilities
+_LINUX_CAPABILITY_VERSION_3: int = 0x20080522
+
+# prctl() option that removes a capability from the bounding set
+_PR_CAPBSET_DROP: int = 24
+
+# Number of the capability to change the capabilities of a process
+_CAP_SETPCAP: int = 8
+
+# Number of the capability to change the network settings
+_CAP_NET_ADMIN: int = 12
+
+
+class _CapabilityHeader(ctypes.Structure):
+    """
+    Mirror of ``struct __user_cap_header_struct``.
+    """
+
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapabilityData(ctypes.Structure):
+    """
+    Mirror of ``struct __user_cap_data_struct``, which holds 32 capabilities.
+    """
+
+    _fields_ = [
+        ("effective", ctypes.c_uint32),
+        ("permitted", ctypes.c_uint32),
+        ("inheritable", ctypes.c_uint32),
+    ]
+
 
 def _runIptables(command: list[str], check: bool = True) -> bool:
     """
@@ -78,7 +116,8 @@ def _ensureRule(base: list[str], rule: list[str]) -> None:
 def isolateToolNetwork() -> None:
     """
     Block connections of tool users to any address of the container itself,
-    and every incoming UDP packet that does not answer an outgoing one.
+    and every incoming UDP packet that does not answer an outgoing one or
+    query the DNS server of Docker.
 
     Safe to run again, the rules are rebuilt.
 
@@ -114,11 +153,30 @@ def isolateToolNetwork() -> None:
                 "RETURN",
             ]
         )
-        # Step 3: let through the DNS server of Docker, which has an IPv4 address only
+        # Step 3: let through the DNS server of Docker, which has an IPv4 address
+        # only. Only port 53 is let through, as Docker moves the query to another
+        # port of the same address, the original port is matched. Every other
+        # port of that address is a port of this container, e.g. of another tool
         if program == "iptables":
-            _runIptables(
-                [*base, "-A", NETWORK_CHAIN, "-d", NETWORK_DOCKER_DNS, "-j", "RETURN"]
-            )
+            protocol: str
+            for protocol in ("udp", "tcp"):
+                _runIptables(
+                    [
+                        *base,
+                        "-A",
+                        NETWORK_CHAIN,
+                        "-p",
+                        protocol,
+                        "-d",
+                        NETWORK_DOCKER_DNS,
+                        "-m",
+                        "conntrack",
+                        "--ctorigdstport",
+                        "53",
+                        "-j",
+                        "RETURN",
+                    ]
+                )
         # Step 4: reject every other connection to an address of the container
         _runIptables(
             [
@@ -163,6 +221,26 @@ def isolateToolNetwork() -> None:
                 "ACCEPT",
             ],
         )
+        # A query to the DNS server of Docker also passes through this chain.
+        # The original port is matched, because Docker moves the query to
+        # another port of the same address
+        if program == "iptables":
+            _ensureRule(
+                base,
+                [
+                    "INPUT",
+                    "-p",
+                    "udp",
+                    "-d",
+                    NETWORK_DOCKER_DNS,
+                    "-m",
+                    "conntrack",
+                    "--ctorigdstport",
+                    "53",
+                    "-j",
+                    "ACCEPT",
+                ],
+            )
         _ensureRule(base, ["INPUT", "-p", "udp", "-j", "DROP"])
 
     loguru.logger.info(
@@ -197,3 +275,50 @@ def warnAboutAbstractSockets() -> None:
             abi,
             LANDLOCK_SCOPE_MIN_ABI,
         )
+
+
+def dropNetworkAdmin() -> None:
+    """
+    Take ``NET_ADMIN`` and ``SETPCAP`` away from this process and from every
+    program it starts later.
+
+    ``SETPCAP`` is needed to change the bounding set, so it goes last. Call it
+    once the ``iptables`` rules are set, from the only thread of the process,
+    because capabilities belong to a thread.
+
+    :raises OSError: When the container lacks ``SETPCAP`` or the kernel
+        refuses to change the capabilities.
+    """
+
+    libc: ctypes.CDLL = ctypes.CDLL(None, use_errno=True)
+
+    # The bounding set decides what a program started as root can get
+    capability: int
+    for capability in (_CAP_NET_ADMIN, _CAP_SETPCAP):
+        if libc.prctl(
+            ctypes.c_int(_PR_CAPBSET_DROP),
+            ctypes.c_ulong(capability),
+            ctypes.c_ulong(0),
+            ctypes.c_ulong(0),
+            ctypes.c_ulong(0),
+        ):
+            raise OSError(ctypes.get_errno(), "prctl(PR_CAPBSET_DROP) failed")
+
+    header: _CapabilityHeader = _CapabilityHeader(_LINUX_CAPABILITY_VERSION_3, 0)
+    data: ctypes.Array[_CapabilityData] = (_CapabilityData * 2)()
+    if libc.syscall(
+        ctypes.c_long(_SYSCALL_CAPGET), ctypes.byref(header), ctypes.byref(data)
+    ):
+        raise OSError(ctypes.get_errno(), "capget() failed")
+
+    # Both capabilities are among the first 32, so only the first entry matters
+    keep: int = ~((1 << _CAP_NET_ADMIN) | (1 << _CAP_SETPCAP)) & 0xFFFFFFFF
+    data[0].effective &= keep
+    data[0].permitted &= keep
+    data[0].inheritable &= keep
+    if libc.syscall(
+        ctypes.c_long(_SYSCALL_CAPSET), ctypes.byref(header), ctypes.byref(data)
+    ):
+        raise OSError(ctypes.get_errno(), "capset() failed")
+
+    loguru.logger.info("The runner gave up NET_ADMIN, the rules cannot be changed")

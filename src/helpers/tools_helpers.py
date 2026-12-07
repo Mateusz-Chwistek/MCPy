@@ -5,6 +5,7 @@ import pathlib
 import re
 import resource
 import shutil
+import stat
 import subprocess
 import typing
 
@@ -220,6 +221,55 @@ def _buildLimits(
     return limits
 
 
+def _rejectSymlink(path: pathlib.Path) -> None:
+    """
+    Refuse a file of a tool that is a symbolic link.
+
+    The ``runner`` reads these files as ``root``, so a link could make it
+    read a file outside the tool.
+
+    :param path: The file, which may be missing.
+    :type path: pathlib.Path
+
+    :raises FileNotFoundError: When ``path`` is a symbolic link.
+    """
+
+    if path.is_symlink():
+        raise FileNotFoundError(f"{path.name} is a symbolic link, it is not followed")
+
+
+def _ignoreInToolCopy(directory: str, names: list[str]) -> set[str]:
+    """
+    Choose what ``shutil.copytree`` leaves out of the copy of a tool: caches
+    and everything that is not a file, a folder or a symbolic link.
+
+    A device or a pipe would be read by the ``runner`` as ``root`` and could
+    block the copy or fill the disk.
+
+    :param directory: The folder being copied.
+    :type directory: str
+
+    :param names: Names of its entries.
+    :type names: list[str]
+
+    :return: Names to leave out.
+    :rtype: set[str]
+    """
+
+    ignored: set[str] = set(shutil.ignore_patterns("__pycache__")(directory, names))
+    name: str
+    for name in names:
+        mode: int = os.lstat(os.path.join(directory, name)).st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            loguru.logger.warning(
+                "Not copying {!r} in {}: it is not a file, a folder or a link",
+                name,
+                directory,
+            )
+            ignored.add(name)
+    return ignored
+
+
 def listTools() -> list[Tool]:
     """
     Find all tools in ``TOOLS_DIR``.
@@ -255,6 +305,13 @@ def listTools() -> list[Tool]:
             loguru.logger.debug("Skipping {!r}: hidden directory", tool_dir.name)
             continue
 
+        # The copy of a link would hold what it points to
+        if tool_dir.is_symlink():
+            loguru.logger.warning(
+                "Skipping {!r}: a symbolic link is not followed", tool_dir.name
+            )
+            continue
+
         try:
             if not re.fullmatch(TOOLS_NAME_PATTERN, tool_dir.name):
                 loguru.logger.warning(
@@ -264,16 +321,19 @@ def listTools() -> list[Tool]:
                 )
 
             tool_manifest: pathlib.Path = tool_dir / TOOLS_MANIFEST_FILE
+            _rejectSymlink(tool_manifest)
             if not tool_manifest.is_file():
                 raise FileNotFoundError(f"{TOOLS_MANIFEST_FILE} not found")
 
             tool_manifest_parsed: dict[str, typing.Any] = _parseManifest(tool_manifest)
 
             tool_file: pathlib.Path = tool_dir / TOOLS_TOOL_FILE
+            _rejectSymlink(tool_file)
             if not tool_file.is_file():
                 raise FileNotFoundError(f"{TOOLS_TOOL_FILE} not found")
 
             tool_requirements: pathlib.Path = tool_dir / TOOLS_REQUIREMENTS_FILE
+            _rejectSymlink(tool_requirements)
 
             tools.append(
                 Tool(
@@ -408,11 +468,12 @@ def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
         tool.tool_file_path.parent,
         code_dir,
         symlinks=True,
-        ignore=shutil.ignore_patterns("__pycache__"),
+        ignore=_ignoreInToolCopy,
     )
     # copytree keeps the modes from the host, which may hide files from the group
+    # or carry setuid and setgid bits. Folders keep setgid unless it is removed
     subprocess.run(
-        ["chmod", "-R", "u=rwX,go=rX", str(code_dir)],
+        ["chmod", "-R", "u=rwX,go=rX,u-s,g-s", str(code_dir)],
         check=True,
         capture_output=True,
         text=True,

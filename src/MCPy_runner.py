@@ -13,6 +13,7 @@ import loguru
 from helpers import (
     DEPENDENCIES_DIR,
     DEPENDENCIES_MAX_PARALLEL_INSTALLS,
+    LOG_DIAGNOSE,
     TOOLS_LOCKED_DIR_MODE,
     TOOLS_LOCKED_RUNTIME_DIRS,
     TOOLS_REQUIREMENTS_FILE,
@@ -88,6 +89,11 @@ def main() -> None:
     A tool that fails a step is skipped. A problem that affects every tool stops the
     runner with exit code 1.
     """
+
+    # The default sink of loguru shows the value of every variable in a traceback,
+    # so an unexpected error while the settings are read could print the token
+    loguru.logger.remove()
+    loguru.logger.add(sys.stderr, diagnose=LOG_DIAGNOSE)
 
     # Before anything creates a file. Inherited by every process started from here on
     os.umask(WRAPPER_UMASK)

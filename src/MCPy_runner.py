@@ -17,6 +17,7 @@ from helpers import (
     TOOLS_LOCKED_RUNTIME_DIRS,
     TOOLS_REQUIREMENTS_FILE,
     WRAPPER_CORE_DUMP_LIMIT,
+    WRAPPER_UMASK,
     ProxyManager,
     Tool,
     ToolMeta,
@@ -87,6 +88,9 @@ def main() -> None:
     A tool that fails a step is skipped. A problem that affects every tool stops the
     runner with exit code 1.
     """
+
+    # Before anything creates a file. Inherited by every process started from here on
+    os.umask(WRAPPER_UMASK)
 
     # Inherited by every process started from here on
     resource.setrlimit(

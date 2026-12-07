@@ -80,6 +80,7 @@ from .constants import (
     WRAPPER_READY_TIMEOUT,
     WRAPPER_STABLE_TIME,
     WRAPPER_STOP_TIMEOUT,
+    WRAPPER_UMASK,
 )
 from .dependencies_helpers import installToolDependencies
 from .logging_helpers import setupLogger
@@ -195,6 +196,7 @@ __all__ = [
     "WRAPPER_READY_TIMEOUT",
     "WRAPPER_STABLE_TIME",
     "WRAPPER_STOP_TIMEOUT",
+    "WRAPPER_UMASK",
     "ProxyManager",
     "Tool",
     "ToolMeta",

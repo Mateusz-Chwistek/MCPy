@@ -97,6 +97,10 @@ WRAPPER_LOG_SEPARATOR: str = "|"
 # Bytes of RLIMIT_CORE, 0 is ignored for core dumps piped to a program
 WRAPPER_CORE_DUMP_LIMIT: int = 1
 
+# umask of the runner and everything it starts, so the mode of a new file or
+# folder never depends on how the container was started
+WRAPPER_UMASK: int = 0o022
+
 # Seconds a tool may take from start to WRAPPER_READY_MARKER
 WRAPPER_READY_TIMEOUT: int = 60
 

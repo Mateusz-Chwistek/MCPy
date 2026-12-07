@@ -32,6 +32,8 @@ RUN groupadd --gid 48213 mcpy \
     && find / -xdev ! -type l ! -type d -perm -0002 -exec chmod o-w {} +
 
 COPY src/ .
+# COPY keeps the modes of the build folder, which may let tools change this code
+RUN chmod -R go-w /app
 
 # The runner stays root: it creates the tool users
 # and starts every process with assigned users

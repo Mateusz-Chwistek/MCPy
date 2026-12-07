@@ -4,6 +4,7 @@ import pathlib
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -37,10 +38,13 @@ from .users_helpers import createDataDir
 
 #################### Wrapper ####################
 
-# MCPy_tool.py lies next to MCPy_runner.py, one level above this package
-_WRAPPER_PATH: pathlib.Path = (
-    pathlib.Path(__file__).resolve().parent.parent / WRAPPER_FILE
-)
+# Folder of MCPy_runner.py and MCPy_tool.py, one level above this package
+_SERVER_CODE_DIR: pathlib.Path = pathlib.Path(__file__).resolve().parent.parent
+
+_WRAPPER_PATH: pathlib.Path = _SERVER_CODE_DIR / WRAPPER_FILE
+
+# Paths named in the error about writable server code, the rest are only counted
+_WRITABLE_PATHS_LISTED: int = 5
 
 #################### Tool output ####################
 
@@ -884,6 +888,54 @@ def checkContainerSeccomp() -> None:
             "'seccomp=unconfined' or 'privileged: true'. Remove that option "
             "so the profile of the runtime applies"
         )
+
+
+def checkServerCodeReadOnly() -> None:
+    """
+    Make sure no user other than root can change the code of the server.
+
+    The runner runs that code as root at its next start, so a folder or file
+    that a tool can write to would hand the tool root.
+
+    :raises PermissionError: When a folder or file of the code is writable
+        for its group or for other users.
+    :raises OSError: When the folder of the code cannot be read.
+    """
+
+    writable_paths: list[str] = []
+
+    directory: str
+    file_names: list[str]
+    for directory, _, file_names in os.walk(_SERVER_CODE_DIR, onerror=_raiseError):
+        name: str
+        for name in [".", *file_names]:
+            path: str = os.path.join(directory, name)
+            path_stat: os.stat_result = os.lstat(path)
+            if not stat.S_ISLNK(path_stat.st_mode) and path_stat.st_mode & 0o022:
+                writable_paths.append(os.path.normpath(path))
+
+    if writable_paths:
+        listed: str = ", ".join(writable_paths[:_WRITABLE_PATHS_LISTED])
+        hidden_count: int = len(writable_paths) - _WRITABLE_PATHS_LISTED
+        if hidden_count > 0:
+            listed += f" and {hidden_count} more"
+        raise PermissionError(
+            f"The code of the server can be changed by users other than root: "
+            f"{listed}. Run 'chmod -R go-w' on it, e.g. rebuild the image"
+        )
+
+
+def _raiseError(error: OSError) -> None:
+    """
+    Pass on an error of ``os.walk``, which ignores errors by default.
+
+    :param error: The error of ``os.walk``.
+    :type error: OSError
+
+    :raises OSError: Always, the given error.
+    """
+
+    raise error
 
 
 def killToolProcess(tool_meta: ToolMeta, generation: int) -> bool:

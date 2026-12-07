@@ -91,6 +91,7 @@ from .network_helpers import (
 )
 from .process_helpers import (
     checkContainerSeccomp,
+    checkServerCodeReadOnly,
     killToolProcess,
     startToolProcess,
     stopToolProcesses,
@@ -204,6 +205,7 @@ __all__ = [
     "checkContainerSeccomp",
     "checkPortConflicts",
     "checkRegistry",
+    "checkServerCodeReadOnly",
     "checkToolsDirPrivate",
     "closeUnixSocket",
     "copyToolCode",

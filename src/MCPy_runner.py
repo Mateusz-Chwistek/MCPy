@@ -26,6 +26,7 @@ from helpers import (
     checkContainerSeccomp,
     checkPortConflicts,
     checkRegistry,
+    checkServerCodeReadOnly,
     checkToolsDirPrivate,
     closeUnixSocket,
     copyToolCode,
@@ -151,6 +152,12 @@ def main() -> None:
 
     try:
         checkContainerSeccomp()
+    except OSError as error:
+        loguru.logger.critical("{}", error)
+        sys.exit(1)
+
+    try:
+        checkServerCodeReadOnly()
     except OSError as error:
         loguru.logger.critical("{}", error)
         sys.exit(1)

@@ -14,6 +14,7 @@ from helpers import (
     DEPENDENCIES_DIR,
     DEPENDENCIES_MAX_PARALLEL_INSTALLS,
     LOG_DIAGNOSE,
+    LOG_RUNNER_NAME,
     TOOLS_LOCKED_DIR_MODE,
     TOOLS_LOCKED_RUNTIME_DIRS,
     TOOLS_REQUIREMENTS_FILE,
@@ -95,6 +96,13 @@ def main() -> None:
     # so an unexpected error while the settings are read could print the token
     loguru.logger.remove()
     loguru.logger.add(sys.stderr, diagnose=LOG_DIAGNOSE)
+
+    # Records of tools and the proxy replace the name with their own later
+    loguru.logger.configure(
+        patcher=lambda record: record.update(
+            name=f"[{LOG_RUNNER_NAME}]/{record['name']}"
+        )
+    )
 
     # Before anything creates a file. Inherited by every process started from here on
     os.umask(WRAPPER_UMASK)

@@ -136,7 +136,7 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
     level: str = "INFO"
     message: str = line
     origin: dict[str, typing.Any] = {
-        "name": tool_name,
+        "name": f"[{tool_name}]",
         "function": "<output>",
         "line": 0,
     }
@@ -148,7 +148,7 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
         origin_match: re.Match[str] | None = _ORIGIN_REGEX.fullmatch(fields[1])
         if origin_match is not None:
             origin = {
-                "name": f"{tool_name}/{origin_match[1]}",
+                "name": f"[{tool_name}]/{origin_match[1]}",
                 "function": origin_match[2],
                 "line": int(origin_match[3]),
             }

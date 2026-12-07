@@ -14,9 +14,9 @@ import typing
 import loguru
 
 from .constants import (
+    LOG_PROXY_NAME,
     PROXY_FILE,
     PROXY_LIMITS,
-    PROXY_LOG_NAME,
     PROXY_MAX_REQUEST_LENGTH,
     PROXY_REQUEST_KILL_TOOL,
     PROXY_REQUEST_LIST_TOOLS,
@@ -455,7 +455,7 @@ class ProxyManager:
         """
 
         was_ready: bool = waitForExit(
-            process, ready, "Proxy", PROXY_LOG_NAME, self._stopping
+            process, ready, "Proxy", LOG_PROXY_NAME, self._stopping
         )
         if not (was_ready or is_restart) or self._stopping.is_set():
             return

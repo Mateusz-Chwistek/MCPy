@@ -15,6 +15,8 @@ import jsonschema.validators
 import loguru
 
 from .constants import (
+    LOG_PROXY_NAME,
+    LOG_RUNNER_NAME,
     TOOLS_CODE_DIR,
     TOOLS_CODE_DIR_MODE,
     TOOLS_DEFAULT_LIMITS,
@@ -312,14 +314,21 @@ def listTools() -> list[Tool]:
             )
             continue
 
-        try:
-            if not re.fullmatch(TOOLS_NAME_PATTERN, tool_dir.name):
-                loguru.logger.warning(
-                    "Tool name {!r} has characters outside A-Z, a-z, 0-9, '_', '-', "
-                    "'.' or is longer than 128 characters, some clients may reject it",
-                    tool_dir.name,
-                )
+        if not re.fullmatch(TOOLS_NAME_PATTERN, tool_dir.name):
+            loguru.logger.error(
+                "Skipping tool {!r}: the name has characters outside A-Z, a-z, 0-9, "
+                "'_', '-', '.' or is longer than 128 characters",
+                tool_dir.name,
+            )
+            continue
+        # The log shows these names as the origin of records of the server
+        if tool_dir.name.casefold() in (LOG_RUNNER_NAME, LOG_PROXY_NAME):
+            loguru.logger.error(
+                "Skipping tool {!r}: the name is taken by the server", tool_dir.name
+            )
+            continue
 
+        try:
             tool_manifest: pathlib.Path = tool_dir / TOOLS_MANIFEST_FILE
             _rejectSymlink(tool_manifest)
             if not tool_manifest.is_file():

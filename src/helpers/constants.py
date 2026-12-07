@@ -29,7 +29,7 @@ TOOLS_SERVICE_ENTRYPOINT: str = "runService"
 # Lowest port a manifest may declare
 TOOLS_MIN_PORT: int = 1024
 
-# Recommended tool names, others only log a warning
+# Tool names recommended by the MCP specification, other names are rejected
 TOOLS_NAME_PATTERN: str = r"^[A-Za-z0-9_.-]{1,128}$"
 
 # Data of the tools, in <TOOLS_DATA_DIR>/<user name>/<TOOLS_DATA_SUBDIR>. The inner
@@ -134,9 +134,6 @@ PROXY_FILE: str = "MCPy_proxy.py"
 
 # User the proxy runs as, created in the Dockerfile
 PROXY_USER: str = "mcpy"
-
-# Origin of the proxy output in the log
-PROXY_LOG_NAME: str = "[proxy]"
 
 # Unix socket between the proxy and the runner
 PROXY_RUNNER_SOCKET: str = "/run/mcpy/runner.sock"
@@ -290,6 +287,11 @@ LOG_ANSI_ESCAPE_PATTERN: str = r"\x1b\[[0-9;?]*[ -/]*[@-~]"
 # Origin logger:function:line of a record of a tool. Spaces and control characters
 # are left out, so a tool cannot write text that looks like part of another line
 LOG_ORIGIN_PATTERN: str = r"([\w.<>-]{1,100}):([\w<>]{1,100}):([0-9]{1,9})"
+
+# Names of the server processes in the log origin, written as [name]/logger like
+# the names of tools. No tool may take them, so none can pose as the server
+LOG_RUNNER_NAME: str = "runner"
+LOG_PROXY_NAME: str = "proxy"
 
 # Level of the log file
 LOG_LEVEL: str = "INFO"

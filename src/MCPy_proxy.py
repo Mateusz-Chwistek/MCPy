@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import collections.abc
+import contextlib
 import dataclasses
 import hmac
 import importlib.machinery
@@ -11,6 +12,7 @@ import os
 import pathlib
 import socket
 import sys
+import time
 import types
 import typing
 
@@ -18,10 +20,12 @@ import fastmcp
 import fastmcp.client.transports
 import fastmcp.exceptions
 import fastmcp.server.auth
+import fastmcp.server.dependencies
 import fastmcp.tools
 import httpx2
 import mcp.types
 import pydantic
+import starlette.requests
 import uvicorn
 
 
@@ -261,6 +265,9 @@ class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier):
 
         super().__init__()
         self._token: bytes = token.encode("utf-8")
+        # Requests with a wrong token since the last warning
+        self._rejected_count: int = 0
+        self._last_warning_time: float = 0.0
 
     async def verify_token(self, token: str) -> fastmcp.server.auth.AccessToken | None:
         """
@@ -275,10 +282,39 @@ class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier):
 
         # Constant time, so the token cannot be guessed from response times
         if not hmac.compare_digest(token.encode("utf-8"), self._token):
+            self._reportRejectedToken()
             return None
         return fastmcp.server.auth.AccessToken(
             token=token, client_id="mcpy-client", scopes=[]
         )
+
+    def _reportRejectedToken(self) -> None:
+        """
+        Warn about a request with a wrong token, at most once per
+        ``PROXY_AUTH_WARNING_INTERVAL`` seconds. The token itself is never logged.
+        """
+
+        self._rejected_count += 1
+        now: float = time.monotonic()
+        if now - self._last_warning_time < constants.PROXY_AUTH_WARNING_INTERVAL:
+            return
+
+        client: str = "an unknown address"
+        # The request is missing when no HTTP request is being handled
+        with contextlib.suppress(RuntimeError):
+            request: starlette.requests.Request = (
+                fastmcp.server.dependencies.get_http_request()
+            )
+            if request.client is not None:
+                client = request.client.host
+        logger.warning(
+            "%d request(s) with a wrong token since the last warning, the latest "
+            "from %s",
+            self._rejected_count,
+            client,
+        )
+        self._rejected_count = 0
+        self._last_warning_time = now
 
 
 class _ResponseTooLargeError(Exception):

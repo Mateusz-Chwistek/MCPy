@@ -26,7 +26,10 @@ RUN groupadd --gid 48213 mcpy \
     # plant files for another
     && chmod 755 /tmp /var/tmp /run/lock \
     # The runner starts no setuid program, so none of them is worth keeping
-    && find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod a-s {} +
+    && find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod a-s {} + \
+    # A file everyone can write to, e.g. the lock file uv leaves in /tmp, would
+    # let a tool fill the container layer, which no volume limit covers
+    && find / -xdev ! -type l ! -type d -perm -0002 -exec chmod o-w {} +
 
 COPY src/ .
 

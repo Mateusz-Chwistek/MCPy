@@ -40,8 +40,8 @@ def _loadRegistry() -> dict[str, int]:
     :rtype: dict[str, int]
 
     :raises OSError: When the file exists but cannot be read.
-    :raises ValueError: When the file is not valid JSON or does not map
-        strings to integers.
+    :raises ValueError: When the file is not valid JSON, does not map
+        strings to integers or gives one UID to several tools.
     """
 
     registry_path: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
@@ -61,6 +61,26 @@ def _loadRegistry() -> dict[str, int]:
     ):
         loguru.logger.error("Registry {} must map tool names to UIDs", registry_path)
         raise ValueError(f"Registry {registry_path} must map tool names to UIDs")
+
+    # Tools with one UID would share their user, folders and socket
+    tools_by_uid: dict[int, list[str]] = {}
+    tool_name: str
+    uid: int
+    for tool_name, uid in registry.items():
+        tools_by_uid.setdefault(uid, []).append(tool_name)
+    shared: list[str] = [
+        f"UID {uid} is given to {', '.join(repr(name) for name in names)}"
+        for uid, names in tools_by_uid.items()
+        if len(names) > 1
+    ]
+    if shared:
+        message: str = (
+            f"Registry {registry_path} gives one UID to several tools: "
+            f"{'; '.join(shared)}. Fix the file by hand, no UID may belong to "
+            "two tools"
+        )
+        loguru.logger.error("{}", message)
+        raise ValueError(message)
 
     return registry
 

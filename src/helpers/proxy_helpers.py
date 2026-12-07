@@ -353,17 +353,20 @@ class ProxyManager:
             self.pushToolList()
             return
 
-        if (
-            len(fields) == 3
-            and fields[0] == PROXY_REQUEST_KILL_TOOL
-            and fields[1].isdigit()
-            and fields[2].isdigit()
-        ):
-            tool_meta: ToolMeta | None = self._tools_meta.get(int(fields[1]))
+        if len(fields) == 3 and fields[0] == PROXY_REQUEST_KILL_TOOL:
+            # A bad number would otherwise end the thread that reads the requests
+            try:
+                tool_id: int = int(fields[1])
+                generation: int = int(fields[2])
+            except ValueError:
+                loguru.logger.warning("Unknown request of the proxy: {!r}", request)
+                return
+
+            tool_meta: ToolMeta | None = self._tools_meta.get(tool_id)
             if tool_meta is None:
                 loguru.logger.warning("Proxy asked to kill unknown tool {}", fields[1])
                 return
-            if not killToolProcess(tool_meta, int(fields[2])):
+            if not killToolProcess(tool_meta, generation):
                 loguru.logger.info(
                     "Kill of tool {!r} skipped, its process {} is gone already",
                     tool_meta.tool.name,

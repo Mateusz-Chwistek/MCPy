@@ -228,3 +228,6 @@ tools/
 
 # Diagram project files
 *.drawio
+
+# Own build scripts of the user, run by the Dockerfile when the folder exists
+/scripts/

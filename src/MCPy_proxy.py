@@ -252,19 +252,20 @@ class RunnerChannel:
 
 class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier):
     """
-    Token verifier that accepts exactly one bearer token, ``MCP_AUTH_TOKEN``.
+    Token verifier that accepts the bearer tokens of ``MCP_AUTH_TOKEN``, one per
+    client.
     """
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, tokens: list[str]) -> None:
         """
-        Create a verifier for one token.
+        Create a verifier for a list of tokens.
 
-        :param token: The only token accepted.
-        :type token: str
+        :param tokens: The tokens accepted, none of them twice.
+        :type tokens: list[str]
         """
 
         super().__init__()
-        self._token: bytes = token.encode("utf-8")
+        self._tokens: list[bytes] = [token.encode("utf-8") for token in tokens]
         # Requests with a wrong token since the last warning
         self._rejected_count: int = 0
         self._last_warning_time: float = 0.0
@@ -276,16 +277,25 @@ class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier):
         :param token: The bearer token of the request.
         :type token: str
 
-        :return: The access token when it matches, otherwise ``None``.
+        :return: The access token when it matches one of the tokens, with the
+            position of that token in the list as its ``client_id``. Otherwise
+            ``None``.
         :rtype: fastmcp.server.auth.AccessToken | None
         """
 
-        # Constant time, so the token cannot be guessed from response times
-        if not hmac.compare_digest(token.encode("utf-8"), self._token):
+        candidate: bytes = token.encode("utf-8")
+        client_index: int | None = None
+        # Every token is compared, and in constant time, so neither the token nor
+        # its position can be guessed from response times
+        index: int
+        for index, expected in enumerate(self._tokens):
+            if hmac.compare_digest(candidate, expected):
+                client_index = index
+        if client_index is None:
             self._reportRejectedToken()
             return None
         return fastmcp.server.auth.AccessToken(
-            token=token, client_id="mcpy-client", scopes=[]
+            token=token, client_id=f"client-{client_index}", scopes=[]
         )
 
     def _reportRejectedToken(self) -> None:
@@ -480,6 +490,69 @@ def _createHttpClientFactory(
     return createHttpClient
 
 
+class _QueueFullError(Exception):
+    """
+    Too many calls of one client wait for one tool.
+    """
+
+
+class CallQueues:
+    """
+    One call at a time for every pair of a client and a tool.
+
+    Notes:
+        A client is the token it sends, or all clients together when the proxy
+        has no token. Other calls of the same pair wait in the order they came,
+        at most ``PROXY_MAX_QUEUED_CALLS`` of them.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start with no calls.
+        """
+
+        self._locks: dict[tuple[str | None, int], asyncio.Lock] = {}
+        self._waiting_counts: dict[tuple[str | None, int], int] = {}
+
+    @contextlib.asynccontextmanager
+    async def slot(
+        self, client_id: str | None, tool_id: int
+    ) -> collections.abc.AsyncIterator[None]:
+        """
+        Wait for the turn of a call and hold it until the block ends.
+
+        :param client_id: The client of the call, ``None`` without tokens.
+        :type client_id: str | None
+
+        :param tool_id: Id of the tool.
+        :type tool_id: int
+
+        :raises _QueueFullError: When ``PROXY_MAX_QUEUED_CALLS`` calls wait
+            already.
+        """
+
+        key: tuple[str | None, int] = (client_id, tool_id)
+        lock: asyncio.Lock = self._locks.setdefault(key, asyncio.Lock())
+
+        if lock.locked():
+            waiting_count: int = self._waiting_counts.get(key, 0)
+            if waiting_count >= constants.PROXY_MAX_QUEUED_CALLS:
+                raise _QueueFullError
+            self._waiting_counts[key] = waiting_count + 1
+            try:
+                # Leaving the queue early, e.g. when the client cancels, is safe
+                await lock.acquire()
+            finally:
+                self._waiting_counts[key] -= 1
+        else:
+            await lock.acquire()
+
+        try:
+            yield
+        finally:
+            lock.release()
+
+
 class ProxyTool(fastmcp.tools.Tool):
     """
     Tool shown to clients, whose calls go to the tool process.
@@ -494,6 +567,7 @@ class ProxyTool(fastmcp.tools.Tool):
 
     _states: ToolStates = pydantic.PrivateAttr()
     _channel: RunnerChannel = pydantic.PrivateAttr()
+    _queues: CallQueues = pydantic.PrivateAttr()
 
     @classmethod
     def fromEntry(
@@ -501,6 +575,7 @@ class ProxyTool(fastmcp.tools.Tool):
         entry: dict[str, typing.Any],
         states: ToolStates,
         channel: RunnerChannel,
+        queues: CallQueues,
     ) -> "ProxyTool":
         """
         Create the tool from its entry in the tool list of the runner.
@@ -513,6 +588,9 @@ class ProxyTool(fastmcp.tools.Tool):
 
         :param channel: Connection to the runner, for kills.
         :type channel: RunnerChannel
+
+        :param queues: The queues of calls, shared by all tools.
+        :type queues: CallQueues
 
         :return: The tool.
         :rtype: ProxyTool
@@ -533,6 +611,7 @@ class ProxyTool(fastmcp.tools.Tool):
         )
         tool._states = states
         tool._channel = channel
+        tool._queues = queues
         return tool
 
     async def _forward(
@@ -598,7 +677,38 @@ class ProxyTool(fastmcp.tools.Tool):
 
     async def run(self, arguments: dict[str, typing.Any]) -> fastmcp.tools.ToolResult:
         """
-        Run the call on the tool process.
+        Run the call on the tool process, after the calls of the same client
+        to this tool that came earlier.
+
+        :param arguments: Arguments sent by the client.
+        :type arguments: dict[str, Any]
+
+        :return: The result of the tool.
+        :rtype: fastmcp.tools.ToolResult
+
+        :raises ToolError: When too many calls of the client wait for the tool,
+            or for the reasons of ``_runCall``.
+        """
+
+        access_token: fastmcp.server.auth.AccessToken | None = (
+            fastmcp.server.dependencies.get_access_token()
+        )
+        client_id: str | None = None if access_token is None else access_token.client_id
+        try:
+            async with self._queues.slot(client_id, self.tool_id):
+                return await self._runCall(arguments)
+        except _QueueFullError:
+            raise fastmcp.exceptions.ToolError(
+                f"Tool {self.name!r} is busy, {constants.PROXY_MAX_QUEUED_CALLS} "
+                "calls are already waiting for it, try again later",
+                log_level=_DUPLICATE_LOG_LEVEL,
+            ) from None
+
+    async def _runCall(
+        self, arguments: dict[str, typing.Any]
+    ) -> fastmcp.tools.ToolResult:
+        """
+        Run the call on the tool process, with its timeout, restarts and crashes.
 
         :param arguments: Arguments sent by the client.
         :type arguments: dict[str, Any]
@@ -660,6 +770,13 @@ class ProxyTool(fastmcp.tools.Tool):
                     f"{limit_mb // 2} MB",
                     log_level=_DUPLICATE_LOG_LEVEL,
                 ) from None
+            except asyncio.CancelledError:
+                # The client left. The call goes on in a thread of the tool, and
+                # only ending the process stops a thread
+                logger.warning("A call to tool %r was cancelled, killing it", self.name)
+                with contextlib.suppress(OSError):
+                    await self._channel.killTool(self.tool_id, generation)
+                raise
             except Exception as error:  # noqa: BLE001
                 if timeout_scope.expired():
                     logger.warning(
@@ -725,11 +842,21 @@ class ProxyTool(fastmcp.tools.Tool):
                 )
                 continue
 
+            # Before the conversion, which keeps the result as it is on the wire
+            result.content.insert(
+                0,
+                mcp.types.TextContent(
+                    type="text",
+                    text=constants.PROXY_RESULT_PREAMBLE.format(name=self.name),
+                ),
+            )
             return fastmcp.tools.ToolResult.from_mcp_result(result)
 
 
 async def serve(
-    listen_sockets: list[socket.socket], auth_token: str, allowed_hosts: list[str]
+    listen_sockets: list[socket.socket],
+    auth_tokens: list[str],
+    allowed_hosts: list[str],
 ) -> int:
     """
     Connect to the runner, register its tools and serve them to clients.
@@ -737,8 +864,8 @@ async def serve(
     :param listen_sockets: TCP sockets created by the runner.
     :type listen_sockets: list[socket.socket]
 
-    :param auth_token: Bearer token clients must send, empty for none.
-    :type auth_token: str
+    :param auth_tokens: Bearer tokens of the clients, empty for none.
+    :type auth_tokens: list[str]
 
     :param allowed_hosts: ``Host`` header values accepted besides the
         loopback ones and the address of the proxy.
@@ -759,6 +886,7 @@ async def serve(
         return 1
 
     states: ToolStates = ToolStates()
+    queues: CallQueues = CallQueues()
     channel: RunnerChannel = RunnerChannel(reader, writer, states)
     try:
         entries: list[dict[str, typing.Any]] | None = await channel.readToolList()
@@ -771,12 +899,12 @@ async def serve(
     await states.update(entries)
 
     mcp_server: fastmcp.FastMCP = fastmcp.FastMCP(
-        name="MCPy", auth=BearerTokenVerifier(auth_token) if auth_token else None
+        name="MCPy", auth=BearerTokenVerifier(auth_tokens) if auth_tokens else None
     )
     entry: dict[str, typing.Any]
     for entry in entries:
         try:
-            mcp_server.add_tool(ProxyTool.fromEntry(entry, states, channel))
+            mcp_server.add_tool(ProxyTool.fromEntry(entry, states, channel, queues))
         except (pydantic.ValidationError, KeyError):
             logger.exception("Skipping tool %r", entry.get("name"))
     logger.info("Serving %d tool(s)", len(entries))
@@ -849,7 +977,9 @@ def main() -> None:
     logging.getLogger("httpx2").setLevel(logging.WARNING)
 
     # Out of the environment, so nothing that dumps it later shows the token
-    auth_token: str = os.environ.pop("MCP_AUTH_TOKEN", "")
+    auth_tokens: list[str] = [
+        token for token in os.environ.pop("MCP_AUTH_TOKEN", "").split(",") if token
+    ]
 
     try:
         common.restrictProcess(arguments)
@@ -861,7 +991,7 @@ def main() -> None:
     listen_sockets: list[socket.socket] = [
         socket.socket(fileno=fd) for fd in arguments.fd
     ]
-    sys.exit(asyncio.run(serve(listen_sockets, auth_token, arguments.allowed_hosts)))
+    sys.exit(asyncio.run(serve(listen_sockets, auth_tokens, arguments.allowed_hosts)))
 
 
 if __name__ == "__main__":

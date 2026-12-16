@@ -22,6 +22,7 @@ from .constants import (
     TOOLS_DEFAULT_LIMITS,
     TOOLS_DIR,
     TOOLS_MANIFEST_FILE,
+    TOOLS_MAX_MANIFEST_SIZE,
     TOOLS_MIN_PORT,
     TOOLS_NAME_PATTERN,
     TOOLS_REQUIREMENTS_FILE,
@@ -80,14 +81,24 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
 
     :raises OSError: When the file cannot be read.
     :raises json.JSONDecodeError: When the file is not valid JSON.
-    :raises ValueError: When a required key is missing, the timeout is not
+    :raises ValueError: When the file is larger than
+        ``TOOLS_MAX_MANIFEST_SIZE``, a required key is missing, the timeout is not
         positive, the port is not between ``TOOLS_MIN_PORT`` and 65535 or the
         parameters are not a valid JSON Schema of an object.
     :raises TypeError: When the manifest is not a JSON object or a key has
         the wrong type.
     """
 
-    manifest: typing.Any = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # One byte more than the limit tells a file at the limit from a larger one,
+    # and a huge file is never read as a whole
+    with manifest_path.open("rb") as manifest_file:
+        raw_manifest: bytes = manifest_file.read(TOOLS_MAX_MANIFEST_SIZE + 1)
+    if len(raw_manifest) > TOOLS_MAX_MANIFEST_SIZE:
+        raise ValueError(
+            f"the definition is too large, the limit is {TOOLS_MAX_MANIFEST_SIZE} bytes"
+        )
+
+    manifest: typing.Any = json.loads(raw_manifest.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise TypeError("manifest must be a JSON object")
 

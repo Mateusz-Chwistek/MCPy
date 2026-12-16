@@ -50,19 +50,25 @@ def _isPort(value: int) -> bool:
     return 1 <= value <= 65535
 
 
-def _isAuthToken(value: str) -> bool:
+def _isAuthTokenList(value: list[str]) -> bool:
     """
-    Check that a token is empty or long enough to resist guessing.
+    Check that the list of tokens is empty or holds only tokens long enough to
+    resist guessing, none of them twice.
 
     :param value: Value of ``MCP_AUTH_TOKEN``.
-    :type value: str
+    :type value: list[str]
 
-    :return: True when the value is empty or has at least
-        ``SETTINGS_MIN_TOKEN_LENGTH`` characters.
+    :return: True when the list is empty or every token has at least
+        ``SETTINGS_MIN_TOKEN_LENGTH`` characters, no whitespace and appears
+        once. Two equal tokens would be one client.
     :rtype: bool
     """
 
-    return not value or len(value) >= SETTINGS_MIN_TOKEN_LENGTH
+    return len(set(value)) == len(value) and all(
+        len(token) >= SETTINGS_MIN_TOKEN_LENGTH
+        and not any(character.isspace() for character in token)
+        for token in value
+    )
 
 
 def _isHostList(value: list[str]) -> bool:
@@ -90,10 +96,11 @@ def _isHostList(value: list[str]) -> bool:
 
 # Settings that must be declared, even if empty
 REQUIRED_SETTINGS: dict[str, SettingSpec] = {
-    # Bearer token of the clients, declared empty it turns authentication off
+    # Bearer tokens of the clients, comma separated, one per client. Declared empty
+    # it turns authentication off
     "MCP_AUTH_TOKEN": {
-        "type": str,
-        "validator": _isAuthToken,
+        "type": list,
+        "validator": _isAuthTokenList,
         "is_secret": True,
     },
 }

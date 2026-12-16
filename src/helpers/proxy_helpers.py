@@ -88,7 +88,7 @@ class ProxyManager:
         self,
         tools_meta: list[ToolMeta],
         listen_sockets: list[socket.socket],
-        auth_token: str,
+        auth_tokens: list[str],
         allowed_hosts: list[str],
         on_give_up: collections.abc.Callable[[], None],
     ) -> None:
@@ -101,8 +101,8 @@ class ProxyManager:
         :param listen_sockets: TCP sockets of the proxy, from ``createTcpSockets``.
         :type listen_sockets: list[socket.socket]
 
-        :param auth_token: Bearer token clients must send, empty for none.
-        :type auth_token: str
+        :param auth_tokens: Bearer tokens of the clients, empty for none.
+        :type auth_tokens: list[str]
 
         :param allowed_hosts: ``Host`` header values the proxy accepts besides
             the loopback ones and its own address.
@@ -118,7 +118,7 @@ class ProxyManager:
         self._listen_fds: list[int] = [
             listen_socket.fileno() for listen_socket in listen_sockets
         ]
-        self._auth_token: str = auth_token
+        self._auth_tokens: list[str] = auth_tokens
         self._allowed_hosts: list[str] = allowed_hosts
         self._on_give_up: collections.abc.Callable[[], None] = on_give_up
         # Looked up by start()
@@ -408,8 +408,9 @@ class ProxyManager:
         ]
         environment: dict[str, str] = {}
         # Not in the arguments, which every user can read
-        if self._auth_token:
-            environment["MCP_AUTH_TOKEN"] = self._auth_token
+        if self._auth_tokens:
+            # A token never holds a comma, the settings would have split it
+            environment["MCP_AUTH_TOKEN"] = ",".join(self._auth_tokens)
 
         ready: threading.Event = threading.Event()
         with self._start_lock:

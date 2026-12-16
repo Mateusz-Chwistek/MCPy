@@ -1,3 +1,7 @@
+# The optional scripts/ folder of the build folder, an empty stage without it
+FROM scratch AS user_scripts
+COPY [s]cripts/ /
+
 FROM python:3.14-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
@@ -6,6 +10,17 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
 RUN apt-get update \
     && apt-get install -y --no-install-recommends iptables \
     && rm -rf /var/lib/apt/lists/*
+
+# Own setup of the image, e.g. certificates, packages or hardening. Runs every
+# *.sh of scripts/ in name order, with bash -e, from inside that folder. The
+# folder is only mounted for this step, so nothing of it stays in the image
+RUN --mount=type=bind,from=user_scripts,target=/mnt/user_scripts \
+    set -e; \
+    for script in /mnt/user_scripts/*.sh; do \
+        [ -e "$script" ] || continue; \
+        echo "Running $script"; \
+        (cd /mnt/user_scripts && bash -e "$script"); \
+    done
 
 WORKDIR /app
 

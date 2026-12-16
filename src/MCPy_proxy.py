@@ -249,6 +249,22 @@ class RunnerChannel:
         )
         await self._writer.drain()
 
+    def isKilled(self, tool_id: int, generation: int) -> bool:
+        """
+        Tell whether the runner was asked to kill a process of a tool.
+
+        :param tool_id: Id of the tool.
+        :type tool_id: int
+
+        :param generation: Number of the process.
+        :type generation: int
+
+        :return: True when ``killTool`` was called for the process.
+        :rtype: bool
+        """
+
+        return (tool_id, generation) in self._killed
+
 
 class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier):
     """
@@ -512,7 +528,8 @@ class CallQueues:
         """
 
         self._locks: dict[tuple[str | None, int], asyncio.Lock] = {}
-        self._waiting_counts: dict[tuple[str | None, int], int] = {}
+        # Calls of every pair, the running one included
+        self._call_counts: dict[tuple[str | None, int], int] = {}
 
     @contextlib.asynccontextmanager
     async def slot(
@@ -532,25 +549,17 @@ class CallQueues:
         """
 
         key: tuple[str | None, int] = (client_id, tool_id)
-        lock: asyncio.Lock = self._locks.setdefault(key, asyncio.Lock())
+        call_count: int = self._call_counts.get(key, 0)
+        # One call runs, the others wait
+        if call_count > constants.PROXY_MAX_QUEUED_CALLS:
+            raise _QueueFullError
 
-        if lock.locked():
-            waiting_count: int = self._waiting_counts.get(key, 0)
-            if waiting_count >= constants.PROXY_MAX_QUEUED_CALLS:
-                raise _QueueFullError
-            self._waiting_counts[key] = waiting_count + 1
-            try:
-                # Leaving the queue early, e.g. when the client cancels, is safe
-                await lock.acquire()
-            finally:
-                self._waiting_counts[key] -= 1
-        else:
-            await lock.acquire()
-
+        self._call_counts[key] = call_count + 1
         try:
-            yield
+            async with self._locks.setdefault(key, asyncio.Lock()):
+                yield
         finally:
-            lock.release()
+            self._call_counts[key] -= 1
 
 
 class ProxyTool(fastmcp.tools.Tool):
@@ -722,6 +731,24 @@ class ProxyTool(fastmcp.tools.Tool):
             again.
         """
 
+        def isSettled(new_state: ToolState) -> bool:
+            """
+            Tell whether the tool can take the call or never will.
+
+            :param new_state: State of the tool.
+            :type new_state: ToolState
+
+            :return: False while the tool restarts or is about to.
+            :rtype: bool
+            """
+
+            # A killed process stays ready until the runner reports its end. A call
+            # sent to it would break, or wait for the new one under its own timeout
+            return new_state.state == constants.PROXY_STATE_UNAVAILABLE or (
+                new_state.state == constants.PROXY_STATE_READY
+                and not self._channel.isKilled(self.tool_id, new_state.generation)
+            )
+
         resend_count: int = 0
         while True:
             state: ToolState = self._states.get(self.tool_id)
@@ -732,13 +759,9 @@ class ProxyTool(fastmcp.tools.Tool):
                     log_level=logging.INFO,
                 )
 
-            if state.state != constants.PROXY_STATE_READY:
+            if not isSettled(state):
                 if not await self._states.waitFor(
-                    self.tool_id,
-                    lambda new_state: (
-                        new_state.state != constants.PROXY_STATE_RESTARTING
-                    ),
-                    constants.PROXY_RESTART_WAIT,
+                    self.tool_id, isSettled, constants.PROXY_RESTART_WAIT
                 ):
                     logger.error(
                         "Tool %r did not restart within %s s",

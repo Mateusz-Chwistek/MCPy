@@ -162,7 +162,14 @@ def _convertValue(raw_value: str, value_type: type) -> typing.Any:
         return raw_value.lower() == "true"
 
     if value_type is list:
-        return [entry.strip() for entry in raw_value.split(",") if entry.strip()]
+        entries: list[str] = [
+            entry.strip() for entry in raw_value.split(",") if entry.strip()
+        ]
+        # An empty list has to be written as an empty value. Commas alone, e.g.
+        # from unset variables, would turn authentication off by mistake
+        if raw_value and not entries:
+            raise ValueError("has commas but no entries")
+        return entries
 
     if value_type in (int, float, str):
         try:

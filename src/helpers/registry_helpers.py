@@ -107,11 +107,27 @@ def _saveRegistry(registry: dict[str, int]) -> None:
         prefix=f".{registry_path.name}.",
         delete=False,
     ) as temporary_file:
-        json.dump(registry, temporary_file, indent=4, ensure_ascii=False)
-        temporary_file.flush()
-        os.fsync(temporary_file.fileno())
+        try:
+            json.dump(registry, temporary_file, indent=4, ensure_ascii=False)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        except BaseException:
+            os.unlink(temporary_file.name)
+            raise
 
-    os.replace(temporary_file.name, registry_path)
+    try:
+        os.replace(temporary_file.name, registry_path)
+    except BaseException:
+        os.unlink(temporary_file.name)
+        raise
+
+    # The rename lives in the folder, which is flushed on its own. A lost entry would
+    # make checkRegistry start a new registry for every tool
+    folder_fd: int = os.open(registry_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(folder_fd)
+    finally:
+        os.close(folder_fd)
 
 
 def _findMaxRegistryUid() -> int:
@@ -241,16 +257,18 @@ def checkRegistry() -> None:
         return
 
     registry_path: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
-    is_registry_missing: bool = not registry_path.is_file()
-    max_registry_uid: int = _findMaxRegistryUid()
-    if not is_registry_missing and max_dir_uid <= max_registry_uid:
-        return
-
-    if is_registry_missing:
+    if not registry_path.is_file():
         loguru.logger.warning(
             "Registry {} is missing, but tool folders exist", registry_path
         )
     else:
+        registry: dict[str, int] = _loadRegistry()
+        # Nothing to start over, the folders are left over from an earlier reset
+        if not registry:
+            return
+        max_registry_uid: int = max(registry.values())
+        if max_dir_uid <= max_registry_uid:
+            return
         loguru.logger.warning(
             "Registry {} ends at UID {}, but tool folders go up to UID {}",
             registry_path,

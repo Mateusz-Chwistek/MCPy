@@ -349,13 +349,13 @@ LOG_DIAGNOSE: bool = False
 
 #################### Users ####################
 
-# First UID of tool users, far above the UIDs of the host
+# Tool UIDs start right above it, far above the UIDs of the host
 USERS_MIN_UID: int = 100000
 
 # Highest UID of tool users, the next value means no user
 USERS_MAX_UID: int = 4294967294
 
-# Tool users are named <USERS_NAME_PREFIX><uid>, e.g. mcpy_100000
+# Tool users are named <USERS_NAME_PREFIX><uid>, e.g. mcpy_100001
 USERS_NAME_PREFIX: str = "mcpy_"
 
 # Registry file mapping tool name -> UID

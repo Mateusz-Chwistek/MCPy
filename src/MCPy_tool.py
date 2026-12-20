@@ -3,7 +3,7 @@ import collections.abc
 import importlib
 import importlib.machinery
 import importlib.util
-import inspect
+import json
 import logging
 import os
 import pathlib
@@ -211,6 +211,47 @@ class DropUnknownArgumentsMiddleware(fastmcp.server.middleware.Middleware):
         return await call_next(context)
 
 
+def findParameterMismatches(
+    tool_dir: pathlib.Path, tool_parameters: dict[str, typing.Any]
+) -> list[str]:
+    """
+    Compare the parameters of the manifest with the ones ``runTool`` takes.
+
+    :param tool_dir: Folder of the tool, with its manifest.
+    :type tool_dir: pathlib.Path
+
+    :param tool_parameters: Schema ``fastmcp`` built from the signature of
+        ``runTool``.
+    :type tool_parameters: dict[str, Any]
+
+    :return: One message per parameter that does not match, empty when all do.
+    :rtype: list[str]
+
+    :raises OSError: When the manifest cannot be read.
+    :raises ValueError: When the manifest is not valid JSON.
+    """
+
+    manifest: dict[str, typing.Any] = json.loads(
+        (tool_dir / constants.TOOLS_MANIFEST_FILE).read_text(encoding="utf-8-sig")
+    )
+    manifest_names: set[str] = set(manifest["parameters"].get("properties", {}))
+    function_names: set[str] = set(tool_parameters.get("properties", {}))
+
+    # The wrapper would drop such an argument before runTool gets it
+    mismatches: list[str] = [
+        f"parameter {name!r} of the manifest is not taken by "
+        f"{constants.TOOLS_TOOL_ENTRYPOINT}"
+        for name in sorted(manifest_names - function_names)
+    ]
+    # A client never sends such an argument, so every call would fail
+    mismatches += [
+        f"required parameter {name!r} of {constants.TOOLS_TOOL_ENTRYPOINT} is "
+        "missing from the manifest"
+        for name in sorted(set(tool_parameters.get("required", [])) - manifest_names)
+    ]
+    return mismatches
+
+
 def loadTool(
     tool_dir: pathlib.Path,
 ) -> tuple[fastmcp.FastMCP, collections.abc.Callable[[], typing.Any] | None]:
@@ -266,23 +307,31 @@ def loadTool(
             run_tool, name=tool_name
         )
         mcp_server.add_tool(tool)
-        has_keyword_arguments: bool = any(
-            parameter.kind is inspect.Parameter.VAR_KEYWORD
-            for parameter in inspect.signature(run_tool).parameters.values()
-        )
     except Exception:
         logger.exception(
             "%s of tool %r cannot be served", constants.TOOLS_TOOL_ENTRYPOINT, tool_name
         )
         sys.exit(1)
 
-    # A runTool with **kwargs takes any argument
-    if not has_keyword_arguments:
-        mcp_server.add_middleware(
-            DropUnknownArgumentsMiddleware(
-                frozenset(tool.parameters.get("properties", {}))
-            )
+    # Clients see the manifest, so a name that differs would fail every call
+    try:
+        mismatches: list[str] = findParameterMismatches(tool_dir, tool.parameters)
+    except (OSError, ValueError):
+        logger.exception("Reading the manifest of tool %r failed", tool_name)
+        sys.exit(1)
+    if mismatches:
+        logger.error(
+            "Manifest of tool %r does not match %s: %s",
+            tool_name,
+            constants.TOOLS_TOOL_ENTRYPOINT,
+            "; ".join(mismatches),
         )
+        sys.exit(1)
+
+    # Arguments a model makes up, which are in neither the manifest nor runTool
+    mcp_server.add_middleware(
+        DropUnknownArgumentsMiddleware(frozenset(tool.parameters.get("properties", {})))
+    )
 
     return mcp_server, run_service
 

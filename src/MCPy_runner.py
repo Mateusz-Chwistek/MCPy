@@ -38,6 +38,7 @@ from helpers import (
     findToolUid,
     getMaxToolUid,
     getSocketPath,
+    hashToolCode,
     installToolDependencies,
     isolateToolNetwork,
     listTools,
@@ -49,6 +50,7 @@ from helpers import (
     setupLogger,
     startToolProcess,
     stopToolProcesses,
+    updateCodeHash,
     warnAboutAbstractSockets,
 )
 
@@ -375,6 +377,19 @@ def main() -> None:
                 "Skipping tool {!r}: cannot copy it: {}", tool.name, error
             )
             continue
+
+        try:
+            code_hash: str = hashToolCode(code_dir)
+        except OSError as error:
+            loguru.logger.error(
+                "Skipping tool {!r}: cannot hash its code: {}", tool.name, error
+            )
+            continue
+        try:
+            updateCodeHash(tool.name, code_hash)
+        except (OSError, ValueError, KeyError) as error:
+            loguru.logger.critical("Cannot write the tool registry: {}", error)
+            sys.exit(1)
 
         pending_tools_meta.append(
             ToolMeta(

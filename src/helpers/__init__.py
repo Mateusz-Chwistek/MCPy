@@ -100,7 +100,13 @@ from .process_helpers import (
     stopToolProcesses,
 )
 from .proxy_helpers import ProxyManager
-from .registry_helpers import addToolUid, checkRegistry, findToolUid, getMaxToolUid
+from .registry_helpers import (
+    addToolUid,
+    checkRegistry,
+    findToolUid,
+    getMaxToolUid,
+    updateCodeHash,
+)
 from .settings_helpers import loadSettings, logSettings
 from .socket_helpers import (
     closeUnixSocket,
@@ -114,6 +120,7 @@ from .tools_helpers import (
     checkPortConflicts,
     checkToolsDirPrivate,
     copyToolCode,
+    hashToolCode,
     listTools,
     removeOldToolCopies,
 )
@@ -226,6 +233,7 @@ __all__ = [
     "findToolUid",
     "getMaxToolUid",
     "getSocketPath",
+    "hashToolCode",
     "installToolDependencies",
     "isolateToolNetwork",
     "killToolProcess",
@@ -238,5 +246,6 @@ __all__ = [
     "setupLogger",
     "startToolProcess",
     "stopToolProcesses",
+    "updateCodeHash",
     "warnAboutAbstractSockets",
 ]

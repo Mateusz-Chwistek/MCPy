@@ -30,18 +30,54 @@ _USER_DIR_PARENTS: tuple[str, ...] = (
 )
 
 
-def _loadRegistry() -> dict[str, int]:
+class RegistryEntry(typing.TypedDict):
     """
-    Read the ``tool name`` -> ``UID`` registry from ``USERS_REGISTRY_FILE``.
+    What the registry keeps about one tool.
+    """
+
+    uid: int
+    # Hash of the code at the last start, None until the first one
+    code_hash: str | None
+
+
+def _toEntry(value: typing.Any) -> RegistryEntry | None:
+    """
+    Turn one value of the registry file into an entry.
+
+    :param value: The value of a tool in the file.
+    :type value: Any
+
+    :return: The entry, or ``None`` when the value is not a valid entry.
+    :rtype: RegistryEntry | None
+    """
+
+    # Registries written before code hashes map tool names to UIDs only.
+    # type() instead of isinstance(), because bool is a subclass of int
+    if type(value) is int:
+        return {"uid": value, "code_hash": None}
+
+    if (
+        isinstance(value, dict)
+        and set(value) == {"uid", "code_hash"}
+        and type(value["uid"]) is int
+        and (value["code_hash"] is None or isinstance(value["code_hash"], str))
+    ):
+        return {"uid": value["uid"], "code_hash": value["code_hash"]}
+    return None
+
+
+def _loadRegistry() -> dict[str, RegistryEntry]:
+    """
+    Read the registry of tools from ``USERS_REGISTRY_FILE``.
 
     A missing file means an empty registry, a broken one is an error.
 
-    :return: The registry, tool names mapped to UIDs.
-    :rtype: dict[str, int]
+    :return: The registry, tool names mapped to their entries.
+    :rtype: dict[str, RegistryEntry]
 
     :raises OSError: When the file exists but cannot be read.
-    :raises ValueError: When the file is not valid JSON, does not map
-        strings to integers or gives one UID to several tools.
+    :raises ValueError: When the file is not valid JSON, holds an entry that
+        is not valid or gives one UID to several tools.
     """
 
     registry_path: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
@@ -55,27 +91,38 @@ def _loadRegistry() -> dict[str, int]:
         loguru.logger.error("Registry {} is not valid JSON: {}", registry_path, error)
         raise
 
-    # type() instead of isinstance(), because bool is a subclass of int
-    if not isinstance(registry, dict) or not all(
-        isinstance(tool_name, str) and type(uid) is int
-        for tool_name, uid in registry.items()
-    ):
-        loguru.logger.error("Registry {} must map tool names to UIDs", registry_path)
-        raise ValueError(f"Registry {registry_path} must map tool names to UIDs")
+    if not isinstance(registry, dict):
+        loguru.logger.error("Registry {} must map tool names to entries", registry_path)
+        # ValueError like every other broken registry, which is what callers catch
+        raise ValueError(  # noqa: TRY004
+            f"Registry {registry_path} must map tool names to entries"
+        )
+
+    entries: dict[str, RegistryEntry] = {}
+    tool_name: str
+    value: typing.Any
+    for tool_name, value in registry.items():
+        entry: RegistryEntry | None = _toEntry(value)
+        if entry is None:
+            message: str = (
+                f"Registry {registry_path} has an invalid entry for tool "
+                f"{tool_name!r}, expected a UID and a code hash"
+            )
+            loguru.logger.error("{}", message)
+            raise ValueError(message)
+        entries[tool_name] = entry
 
     # Tools with one UID would share their user, folders and socket
     tools_by_uid: dict[int, list[str]] = {}
-    tool_name: str
-    uid: int
-    for tool_name, uid in registry.items():
-        tools_by_uid.setdefault(uid, []).append(tool_name)
+    for tool_name, entry in entries.items():
+        tools_by_uid.setdefault(entry["uid"], []).append(tool_name)
     shared: list[str] = [
         f"UID {uid} is given to {', '.join(repr(name) for name in names)}"
         for uid, names in tools_by_uid.items()
         if len(names) > 1
     ]
     if shared:
-        message: str = (
+        message = (
             f"Registry {registry_path} gives one UID to several tools: "
             f"{'; '.join(shared)}. Fix the file by hand, no UID may belong to "
             "two tools"
@@ -83,15 +130,15 @@ def _loadRegistry() -> dict[str, int]:
         loguru.logger.error("{}", message)
         raise ValueError(message)
 
-    return registry
+    return entries
 
 
-def _saveRegistry(registry: dict[str, int]) -> None:
+def _saveRegistry(registry: dict[str, RegistryEntry]) -> None:
     """
     Write the registry atomically, so a crash never leaves a half-written file.
 
-    :param registry: Tool names mapped to UIDs.
-    :type registry: dict[str, int]
+    :param registry: Tool names mapped to their entries.
+    :type registry: dict[str, RegistryEntry]
 
     :raises OSError: When the file cannot be written.
     """
@@ -142,7 +189,9 @@ def _findMaxRegistryUid() -> int:
     :raises ValueError: When the registry is broken.
     """
 
-    return max(_loadRegistry().values(), default=USERS_MIN_UID)
+    return max(
+        (entry["uid"] for entry in _loadRegistry().values()), default=USERS_MIN_UID
+    )
 
 
 def findToolUid(tool_name: str) -> int | None:
@@ -159,7 +208,8 @@ def findToolUid(tool_name: str) -> int | None:
     :raises ValueError: When the registry is broken.
     """
 
-    return _loadRegistry().get(tool_name)
+    entry: RegistryEntry | None = _loadRegistry().get(tool_name)
+    return None if entry is None else entry["uid"]
 
 
 def addToolUid(tool_name: str, uid: int) -> None:
@@ -177,23 +227,59 @@ def addToolUid(tool_name: str, uid: int) -> None:
     :raises OSError: When the registry cannot be read or written.
     """
 
-    registry: dict[str, int] = _loadRegistry()
+    registry: dict[str, RegistryEntry] = _loadRegistry()
 
     if tool_name in registry:
         raise ValueError(
-            f"Tool {tool_name!r} already has UID {registry[tool_name]} in the registry"
+            f"Tool {tool_name!r} already has UID {registry[tool_name]['uid']} in "
+            "the registry"
         )
 
     # Two tools with one UID would share their user, packages and data
     owner: str | None = next(
-        (name for name, owner_uid in registry.items() if owner_uid == uid), None
+        (name for name, entry in registry.items() if entry["uid"] == uid), None
     )
     if owner is not None:
         raise ValueError(f"UID {uid} already belongs to tool {owner!r}")
 
-    registry[tool_name] = uid
+    # The hash is set by updateCodeHash, right after the code is copied
+    registry[tool_name] = {"uid": uid, "code_hash": None}
     _saveRegistry(registry)
     loguru.logger.info("Registered tool {!r} with UID {}", tool_name, uid)
+
+
+def updateCodeHash(tool_name: str, code_hash: str) -> None:
+    """
+    Save the hash of the code of a tool, with a warning when it changed since
+    the last start.
+
+    The tool keeps its UID and data either way. The warning is logged once per
+    change, because the new hash replaces the old one.
+
+    :param tool_name: Name of the tool, already in the registry.
+    :type tool_name: str
+
+    :param code_hash: Hash of its code, from ``hashToolCode``.
+    :type code_hash: str
+
+    :raises KeyError: When the tool is not in the registry.
+    :raises OSError: When the registry cannot be read or written.
+    :raises ValueError: When the registry is broken.
+    """
+
+    registry: dict[str, RegistryEntry] = _loadRegistry()
+    entry: RegistryEntry = registry[tool_name]
+    if entry["code_hash"] == code_hash:
+        return
+
+    # A new tool, or a registry from before code hashes, has nothing to compare
+    if entry["code_hash"] is not None:
+        loguru.logger.warning(
+            "Code of tool {!r} changed since the last start, it keeps its data",
+            tool_name,
+        )
+    entry["code_hash"] = code_hash
+    _saveRegistry(registry)
 
 
 def _findUserDirs(parent: pathlib.Path) -> dict[int, pathlib.Path]:
@@ -262,11 +348,11 @@ def checkRegistry() -> None:
             "Registry {} is missing, but tool folders exist", registry_path
         )
     else:
-        registry: dict[str, int] = _loadRegistry()
+        registry: dict[str, RegistryEntry] = _loadRegistry()
         # Nothing to start over, the folders are left over from an earlier reset
         if not registry:
             return
-        max_registry_uid: int = max(registry.values())
+        max_registry_uid: int = max(entry["uid"] for entry in registry.values())
         if max_dir_uid <= max_registry_uid:
             return
         loguru.logger.warning(

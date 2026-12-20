@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import json
 import os
 import pathlib
@@ -638,3 +639,37 @@ def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
 
     loguru.logger.info("Copied tool {!r} to {}", tool.name, code_dir)
     return code_dir
+
+
+def hashToolCode(code_dir: pathlib.Path) -> str:
+    """
+    Hash the code of a tool: every ``.py`` file and ``requirements.txt``.
+
+    Settings in ``.env`` and the manifest are left out, so changing them does
+    not count as new code. The copy is hashed, so hidden folders and
+    ``__pycache__`` are already gone.
+
+    :param code_dir: Folder of the copy, from ``copyToolCode``.
+    :type code_dir: pathlib.Path
+
+    :return: SHA-256 of the paths and contents of the files, in hex.
+    :rtype: str
+
+    :raises OSError: When a file cannot be read.
+    """
+
+    code_files: list[pathlib.Path] = list(code_dir.rglob("*.py"))
+    requirements_path: pathlib.Path = code_dir / TOOLS_REQUIREMENTS_FILE
+    if requirements_path.is_file():
+        code_files.append(requirements_path)
+
+    digest: hashlib._Hash = hashlib.sha256()
+    code_file: pathlib.Path
+    # Sorted, so the order of the folder listing does not change the hash
+    for code_file in sorted(code_files):
+        content: bytes = code_file.read_bytes()
+        # The path and the length too, so a renamed or a moved file counts as a change
+        digest.update(code_file.relative_to(code_dir).as_posix().encode("utf-8"))
+        digest.update(b"\0" + str(len(content)).encode("ascii") + b"\0")
+        digest.update(content)
+    return digest.hexdigest()

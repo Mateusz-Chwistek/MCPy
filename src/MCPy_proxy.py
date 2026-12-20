@@ -74,7 +74,7 @@ _DUPLICATE_LOG_LEVEL: int = logging.DEBUG
 
 # URL of the MCP endpoint of a tool. The connection goes to its unix socket, so
 # the host is never looked up
-_TOOL_URL: str = f"http://localhost{constants.PROXY_MCP_PATH}"
+_TOOL_URL: str = "http://localhost/mcp"
 
 
 @dataclasses.dataclass
@@ -192,8 +192,9 @@ class RunnerChannel:
         self._reader: asyncio.StreamReader = reader
         self._writer: asyncio.StreamWriter = writer
         self._states: ToolStates = states
-        # Processes already asked to be killed, as (tool id, generation)
-        self._killed: set[tuple[int, int]] = set()
+        # Processes already asked to be killed, as (tool id, generation). A dict
+        # keeps the order, so the oldest entry is the first
+        self._killed: dict[tuple[int, int], None] = {}
 
     async def readToolList(self) -> list[dict[str, typing.Any]] | None:
         """
@@ -242,7 +243,9 @@ class RunnerChannel:
 
         if (tool_id, generation) in self._killed:
             return
-        self._killed.add((tool_id, generation))
+        self._killed[(tool_id, generation)] = None
+        if len(self._killed) > constants.PROXY_MAX_KILLED_ENTRIES:
+            del self._killed[next(iter(self._killed))]
 
         self._writer.write(
             f"{constants.PROXY_REQUEST_KILL_TOOL} {tool_id} {generation}\n".encode()
@@ -809,7 +812,10 @@ class ProxyTool(fastmcp.tools.Tool):
                         self.name,
                         self.call_timeout,
                     )
-                    await self._channel.killTool(self.tool_id, generation)
+                    # A broken runner connection ends the proxy soon anyway, the
+                    # client still learns about the timeout
+                    with contextlib.suppress(OSError):
+                        await self._channel.killTool(self.tool_id, generation)
                     raise fastmcp.exceptions.ToolError(
                         f"Tool {self.name!r} timed out after {self.call_timeout} s",
                         log_level=_DUPLICATE_LOG_LEVEL,
@@ -926,29 +932,33 @@ async def serve(
     channel: RunnerChannel = RunnerChannel(reader, writer, states)
     try:
         entries: list[dict[str, typing.Any]] | None = await channel.readToolList()
-    except (ValueError, TypeError):
+        if entries is not None:
+            await states.update(entries)
+    except (ValueError, TypeError, KeyError):
         logger.exception("Cannot read the tool list of the runner")
         return 1
     if entries is None:
         logger.error("The runner closed the connection before sending the tools")
         return 1
-    await states.update(entries)
 
     mcp_server: fastmcp.FastMCP = fastmcp.FastMCP(
         name="MCPy", auth=BearerTokenVerifier(auth_tokens) if auth_tokens else None
     )
+    served_count: int = 0
     entry: dict[str, typing.Any]
     for entry in entries:
         try:
             mcp_server.add_tool(ProxyTool.fromEntry(entry, states, channel, queues))
         except (pydantic.ValidationError, KeyError):
             logger.exception("Skipping tool %r", entry.get("name"))
-    logger.info("Serving %d tool(s)", len(entries))
+            continue
+        served_count += 1
+    logger.info("Serving %d tool(s)", served_count)
 
     server: uvicorn.Server = common.ReadyServer(
         uvicorn.Config(
             mcp_server.http_app(
-                path=constants.PROXY_MCP_PATH,
+                path="/mcp",
                 # Checks Host on every request against DNS rebinding,
                 # which "auto" would skip here
                 host_origin_protection=True,
@@ -966,8 +976,12 @@ async def serve(
     await asyncio.wait({serve_task, updates_task}, return_when=asyncio.FIRST_COMPLETED)
 
     if not updates_task.done():
-        # The server stopped on SIGTERM
         updates_task.cancel()
+        serve_error: BaseException | None = serve_task.exception()
+        if serve_error is not None:
+            logger.error("The MCP server failed", exc_info=serve_error)
+            return 1
+        # The server stopped on SIGTERM
         return 0
 
     error: BaseException | None = updates_task.exception()

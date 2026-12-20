@@ -394,7 +394,8 @@ def main() -> None:
 
     server: uvicorn.Server = common.ReadyServer(
         uvicorn.Config(
-            mcp_server.http_app(),
+            # The path the proxy connects to, whatever the default of fastmcp is
+            mcp_server.http_app(path="/mcp"),
             fd=arguments.fd,
             # Keeps the logging set up above instead of the one of uvicorn
             log_config=None,

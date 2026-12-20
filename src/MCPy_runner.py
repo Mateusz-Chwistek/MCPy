@@ -402,6 +402,9 @@ def main() -> None:
             "{} of {} tool(s) running", len(started_tools_meta), len(tools)
         )
 
+        # Installs end in any order, a list in the same order on every start keeps
+        # the prompt cache of the clients
+        started_tools_meta.sort(key=lambda tool_meta: tool_meta.tool.id)
         proxy_manager = ProxyManager(
             started_tools_meta,
             proxy_listen_sockets,

@@ -156,9 +156,6 @@ PROXY_USER: str = "mcpy"
 # Unix socket between the proxy and the runner
 PROXY_RUNNER_SOCKET: str = "/run/mcpy/runner.sock"
 
-# Path of the MCP endpoint, of the proxy and of every tool
-PROXY_MCP_PATH: str = "/mcp"
-
 # Limits of the proxy process, without cpus
 PROXY_LIMITS: dict[str, int] = {
     "memory_mb": 2048,
@@ -173,6 +170,9 @@ PROXY_CRASH_GRACE: int = 5
 
 # Seconds a call waits for its tool to be ready again after a restart
 PROXY_RESTART_WAIT: int = 120
+
+# Kill requests the proxy remembers, the oldest are forgotten first
+PROXY_MAX_KILLED_ENTRIES: int = 1000
 
 # Times one call is sent again after its tool ended during it
 PROXY_MAX_CALL_RESENDS: int = 1

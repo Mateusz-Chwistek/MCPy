@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import pwd
+import signal
 import socket
 import struct
 import subprocess
@@ -34,8 +35,8 @@ from .process_helpers import (
     abortStart,
     buildWrapperCommand,
     killToolProcess,
+    signalProcessGroup,
     spawnWrapperProcess,
-    terminateProcesses,
     waitForExit,
     waitForRestart,
     waitUntilReady,
@@ -169,13 +170,15 @@ class ProxyManager:
 
     def stop(self) -> None:
         """
-        Stop the proxy for good and close the channel.
+        Kill the proxy for good and close the channel.
         """
 
         with self._start_lock:
             self._stopping.set()
         if self._process is not None:
-            terminateProcesses([self._process])
+            # It has nothing to save, and a soft stop would wait for running calls
+            signalProcessGroup(self._process, signal.SIGKILL)
+            self._process.wait()
         if (
             self._watch_thread is not None
             and self._watch_thread is not threading.current_thread()

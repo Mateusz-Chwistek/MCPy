@@ -230,10 +230,10 @@ def _forwardProcessOutput(
                 WRAPPER_LOG_WINDOW,
             )
             if limited_process.poll() is None:
-                _signalProcessGroup(limited_process, signal.SIGKILL)
+                signalProcessGroup(limited_process, signal.SIGKILL)
 
 
-def _signalProcessGroup(
+def signalProcessGroup(
     process: subprocess.Popen[bytes], signal_number: signal.Signals
 ) -> None:
     """
@@ -267,7 +267,7 @@ def _logExit(label: str, return_code: int, is_stopping: bool) -> None:
     :type is_stopping: bool
     """
 
-    if is_stopping and return_code in (0, -signal.SIGTERM):
+    if is_stopping and return_code in (0, -signal.SIGTERM, -signal.SIGKILL):
         loguru.logger.info("{} stopped", label)
     elif return_code < 0:
         loguru.logger.error("{} was killed by signal {}", label, -return_code)
@@ -462,7 +462,7 @@ def waitForExit(
     try:
         return_code: int = process.wait()
         # Whatever the process left running would keep the pipe open
-        _signalProcessGroup(process, signal.SIGKILL)
+        signalProcessGroup(process, signal.SIGKILL)
         output_thread.join(WRAPPER_STOP_TIMEOUT)
         _logExit(label, return_code, stopping.is_set())
     finally:
@@ -856,7 +856,7 @@ def terminateProcesses(processes: list[subprocess.Popen[bytes]]) -> None:
 
     process: subprocess.Popen[bytes]
     for process in processes:
-        _signalProcessGroup(process, signal.SIGTERM)
+        signalProcessGroup(process, signal.SIGTERM)
 
     deadline: float = time.monotonic() + WRAPPER_STOP_TIMEOUT
     for process in processes:
@@ -868,7 +868,7 @@ def terminateProcesses(processes: list[subprocess.Popen[bytes]]) -> None:
                 process.pid,
                 WRAPPER_STOP_TIMEOUT,
             )
-            _signalProcessGroup(process, signal.SIGKILL)
+            signalProcessGroup(process, signal.SIGKILL)
             process.wait()
 
 
@@ -973,7 +973,7 @@ def killToolProcess(tool_meta: ToolMeta, generation: int) -> bool:
             return False
         tool_meta.kill_requested = True
         # SIGKILL, because a hung tool may not react to SIGTERM
-        _signalProcessGroup(process, signal.SIGKILL)
+        signalProcessGroup(process, signal.SIGKILL)
 
     loguru.logger.warning(
         "Killed tool {!r} at the request of the proxy", tool_meta.tool.name

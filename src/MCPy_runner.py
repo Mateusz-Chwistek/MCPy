@@ -220,7 +220,6 @@ def main() -> None:
         """
 
         nonlocal exit_code, is_stopping
-        # A second signal would interrupt the cleanup
         if is_stopping:
             return
         is_stopping = True
@@ -414,6 +413,9 @@ def main() -> None:
         loguru.logger.opt(exception=True).critical("Unhandled exception, shutting down")
         exit_code = 1
 
+    # Another signal would interrupt the cleanup
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     is_stopping = True
     loguru.logger.info("Stopping MCPy with {} tool(s)", len(stopped_tools_meta))
     if proxy_manager is not None:

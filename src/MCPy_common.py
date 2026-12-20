@@ -228,8 +228,12 @@ def writeMessage(text: str) -> None:
     """
 
     message: str = text.replace("\\", "\\\\").replace("\n", "\\n") + "\n"
+    data: memoryview = memoryview(message.encode("utf-8", errors="backslashreplace"))
     with _output_lock:
-        _output.write(message.encode("utf-8", errors="backslashreplace"))
+        # The pipe is unbuffered, a signal during a long write leaves the rest
+        # unwritten, and the line would run into the next one
+        while data:
+            data = data[_output.write(data) :]
         _output.flush()
 
 
@@ -255,6 +259,10 @@ class MessageHandler(logging.Handler):
 class StreamToLogger(io.TextIOBase):
     """
     Text stream that turns every written line into a log record.
+
+    Notes:
+        Text without a newline is logged once it grows to
+        ``WRAPPER_MAX_LINE_LENGTH`` characters, so it never waits without a limit.
     """
 
     def __init__(self, target_logger: logging.Logger, level: int) -> None:
@@ -284,6 +292,28 @@ class StreamToLogger(io.TextIOBase):
 
         return True
 
+    @property
+    def encoding(self) -> str:
+        """
+        Encoding of the text, which some libraries read before they write.
+
+        :return: Always utf-8, the encoding of the messages to the runner.
+        :rtype: str
+        """
+
+        return "utf-8"
+
+    @property
+    def errors(self) -> str:
+        """
+        Error handler of the encoding.
+
+        :return: Always backslashreplace, the handler of the messages to the runner.
+        :rtype: str
+        """
+
+        return "backslashreplace"
+
     def write(self, text: str) -> int:
         """
         Log every complete line, keep the rest until the next write.
@@ -299,6 +329,9 @@ class StreamToLogger(io.TextIOBase):
             self._buffer += text
             lines: list[str] = self._buffer.split("\n")
             self._buffer = lines.pop()
+            if len(self._buffer) >= constants.WRAPPER_MAX_LINE_LENGTH:
+                lines.append(self._buffer)
+                self._buffer = ""
 
         line: str
         for line in lines:

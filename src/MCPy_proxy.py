@@ -750,6 +750,8 @@ class ProxyTool(fastmcp.tools.Tool):
             )
 
         resend_count: int = 0
+        # From the moment the call leaves the queue
+        start_time: float = time.monotonic()
         while True:
             state: ToolState = self._states.get(self.tool_id)
             if state.state == constants.PROXY_STATE_UNAVAILABLE:
@@ -864,6 +866,15 @@ class ProxyTool(fastmcp.tools.Tool):
                     constants.PROXY_MAX_CALL_RESENDS,
                 )
                 continue
+
+            # No arguments and no result, both may hold private data
+            logger.info(
+                "Tool %r answered in %.2f s%s%s",
+                self.name,
+                time.monotonic() - start_time,
+                ", with an error result" if result.isError else "",
+                f", after {resend_count} resend(s)" if resend_count else "",
+            )
 
             # Before the conversion, which keeps the result as it is on the wire
             result.content.insert(

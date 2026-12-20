@@ -42,6 +42,7 @@ from helpers import (
     isolateToolNetwork,
     listTools,
     loadSettings,
+    logSettings,
     removeOldSockets,
     removeOldToolCopies,
     setThreadErrorHandler,
@@ -210,6 +211,7 @@ def main() -> None:
         sys.exit(1)
 
     setupLogger(settings["MCP_VERBOSE_LEVEL"])
+    logSettings(settings)
 
     exit_code: int = 0
     is_stopping: bool = False

@@ -102,7 +102,7 @@ from .process_helpers import (
 )
 from .proxy_helpers import ProxyManager
 from .registry_helpers import addToolUid, checkRegistry, findToolUid, getMaxToolUid
-from .settings_helpers import loadSettings
+from .settings_helpers import loadSettings, logSettings
 from .socket_helpers import (
     closeUnixSocket,
     createTcpSockets,
@@ -233,6 +233,7 @@ __all__ = [
     "killToolProcess",
     "listTools",
     "loadSettings",
+    "logSettings",
     "removeOldSockets",
     "removeOldToolCopies",
     "setThreadErrorHandler",

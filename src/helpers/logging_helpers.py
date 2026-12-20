@@ -41,6 +41,33 @@ def setupLogger(verbose_level: str) -> None:
         retention=LOG_KEEP_LAST_LOGS,
         diagnose=LOG_DIAGNOSE,
     )
+    _removeOldLogs(log_directory)
+
+
+def _removeOldLogs(log_directory: pathlib.Path) -> None:
+    """
+    Keep only the newest ``LOG_KEEP_LAST_LOGS`` log files, the one just opened
+    included.
+
+    loguru removes old files only when a file reaches ``LOG_ROTATION_SIZE``, so
+    without this every start on a new day would add a file that is never removed.
+
+    :param log_directory: Folder of the log files.
+    :type log_directory: pathlib.Path
+
+    :raises OSError: When a file cannot be removed.
+    """
+
+    # Newest first, by the time of the last write, the same order loguru uses
+    log_files: list[pathlib.Path] = sorted(
+        log_directory.glob("log-*.log"),
+        key=lambda log_file: log_file.stat().st_mtime,
+        reverse=True,
+    )
+    log_file: pathlib.Path
+    for log_file in log_files[LOG_KEEP_LAST_LOGS:]:
+        log_file.unlink()
+        loguru.logger.info("Removed old log file {}", log_file.name)
 
 
 def setThreadErrorHandler(on_error: collections.abc.Callable[[], None]) -> None:

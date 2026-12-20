@@ -1,3 +1,4 @@
+import collections.abc
 import contextlib
 import os
 import pathlib
@@ -121,7 +122,9 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
     """
     Log one output line of a tool with the logger of the runner.
 
-    A line that is not a log record is logged as INFO.
+    A line that is not a log record is logged as INFO. A record with a level
+    other than the five of Python is logged as WARNING, with its level in the
+    message.
 
     :param tool_name: Name of the tool that wrote the line.
     :type tool_name: str
@@ -142,10 +145,15 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
     }
 
     fields: list[str] = line.split(WRAPPER_LOG_SEPARATOR, 2)
-    if len(fields) == 3 and fields[0] in _LOG_LEVELS:
-        level = fields[0]
-        message = _unescapeMessage(fields[2])
+    if len(fields) == 3:
         origin_match: re.Match[str] | None = _ORIGIN_REGEX.fullmatch(fields[1])
+        if fields[0] in _LOG_LEVELS:
+            level = fields[0]
+            message = _unescapeMessage(fields[2])
+        # A record with a level of its own, e.g. TRACE or Level 25
+        elif origin_match is not None:
+            level = "WARNING"
+            message = f"unknown log level {fields[0]!r}: {_unescapeMessage(fields[2])}"
         if origin_match is not None:
             origin = {
                 "name": f"[{tool_name}]/{origin_match[1]}",
@@ -252,7 +260,9 @@ def signalProcessGroup(
         os.killpg(process.pid, signal_number)
 
 
-def _logExit(label: str, return_code: int, is_stopping: bool) -> None:
+def _logExit(
+    label: str, return_code: int, is_stopping: bool, was_kill_requested: bool
+) -> None:
     """
     Log how a tool or proxy process ended.
 
@@ -265,10 +275,17 @@ def _logExit(label: str, return_code: int, is_stopping: bool) -> None:
 
     :param is_stopping: The process is being stopped for good.
     :type is_stopping: bool
+
+    :param was_kill_requested: The proxy asked to kill the process, e.g. after
+        a timeout.
+    :type was_kill_requested: bool
     """
 
     if is_stopping and return_code in (0, -signal.SIGTERM, -signal.SIGKILL):
         loguru.logger.info("{} stopped", label)
+    elif was_kill_requested and return_code == -signal.SIGKILL:
+        # The proxy has logged the reason already
+        loguru.logger.warning("{} was killed at the request of the proxy", label)
     elif return_code < 0:
         loguru.logger.error("{} was killed by signal {}", label, -return_code)
     else:
@@ -415,6 +432,7 @@ def waitForExit(
     log_name: str,
     stopping: threading.Event,
     has_log_budget: bool = False,
+    is_kill_requested: collections.abc.Callable[[], bool] = lambda: False,
 ) -> bool:
     """
     Log the output of a tool or proxy process until it ends, then kill what
@@ -441,6 +459,10 @@ def waitForExit(
         budget.
     :type has_log_budget: bool
 
+    :param is_kill_requested: Tells, once the process has ended, whether the
+        proxy asked to kill it.
+    :type is_kill_requested: Callable[[], bool]
+
     :return: True when the process was ready before it ended.
     :rtype: bool
     """
@@ -464,7 +486,7 @@ def waitForExit(
         # Whatever the process left running would keep the pipe open
         signalProcessGroup(process, signal.SIGKILL)
         output_thread.join(WRAPPER_STOP_TIMEOUT)
-        _logExit(label, return_code, stopping.is_set())
+        _logExit(label, return_code, stopping.is_set(), is_kill_requested())
     finally:
         was_ready: bool = ready.is_set()
         # Nobody waits any longer for a process that is gone
@@ -697,6 +719,8 @@ def _watchToolProcess(
         tool_name,
         tool_meta.stopping,
         has_log_budget=True,
+        # Set before the signal, so it is set once the process has ended
+        is_kill_requested=lambda: tool_meta.kill_requested,
     )
 
     with tool_meta.start_lock:

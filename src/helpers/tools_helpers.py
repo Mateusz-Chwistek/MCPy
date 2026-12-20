@@ -414,12 +414,12 @@ def listTools() -> list[Tool]:
     # Sorted, so every start assigns the same ids
     for tool_dir in sorted(tools_dir.iterdir()):
         if not tool_dir.is_dir():
-            loguru.logger.debug("Skipping {!r}: not a directory", tool_dir.name)
+            loguru.logger.info("Skipping {!r}: not a directory", tool_dir.name)
             continue
 
         # Hidden directories, e.g. caches of editors and linters
         if tool_dir.name.startswith("."):
-            loguru.logger.debug("Skipping {!r}: hidden directory", tool_dir.name)
+            loguru.logger.info("Skipping {!r}: hidden directory", tool_dir.name)
             continue
 
         # The copy of a link would hold what it points to

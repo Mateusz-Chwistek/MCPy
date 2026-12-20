@@ -209,7 +209,6 @@ def loadSettings() -> dict[str, typing.Any]:
 
         if not raw_value and name in OPTIONAL_SETTINGS:
             settings[name] = spec["default"]
-            loguru.logger.info("{}: {} (default)", name, spec["default"])
             continue
 
         # A secret never reaches the log, not even in an error
@@ -228,17 +227,6 @@ def loadSettings() -> dict[str, typing.Any]:
             continue
 
         settings[name] = value
-        loguru.logger.info(
-            "{}: {}", name, "<hidden>" if spec.get("is_secret", False) else value
-        )
-
-    variable_name: str
-    for variable_name in os.environ:
-        if (
-            variable_name.startswith(SETTINGS_PREFIX)
-            and variable_name not in all_settings
-        ):
-            loguru.logger.warning("Unknown setting {} is ignored", variable_name)
 
     missing_settings: list[str] = [
         name for name in REQUIRED_SETTINGS if name not in os.environ
@@ -252,3 +240,37 @@ def loadSettings() -> dict[str, typing.Any]:
         raise ValueError("Invalid configuration:\n" + "\n".join(errors))
 
     return settings
+
+
+def logSettings(settings: dict[str, typing.Any]) -> None:
+    """
+    Log the values of all settings and every unknown ``MCP_*`` variable.
+
+    Called after ``setupLogger``, so the lines reach the log file and follow
+    ``MCP_VERBOSE_LEVEL``.
+
+    :param settings: The settings returned by ``loadSettings``.
+    :type settings: dict[str, Any]
+    """
+
+    all_settings: dict[str, SettingSpec] = REQUIRED_SETTINGS | OPTIONAL_SETTINGS
+    name: str
+    spec: SettingSpec
+    for name, spec in all_settings.items():
+        shown_value: typing.Any = (
+            "<hidden>" if spec.get("is_secret", False) else settings[name]
+        )
+        is_default: bool = name in OPTIONAL_SETTINGS and not (
+            os.environ.get(name, "").strip()
+        )
+        loguru.logger.info(
+            "{}: {}{}", name, shown_value, " (default)" if is_default else ""
+        )
+
+    variable_name: str
+    for variable_name in os.environ:
+        if (
+            variable_name.startswith(SETTINGS_PREFIX)
+            and variable_name not in all_settings
+        ):
+            loguru.logger.warning("Unknown setting {} is ignored", variable_name)

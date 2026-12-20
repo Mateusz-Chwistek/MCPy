@@ -144,7 +144,6 @@ def createToolUser(uid: int) -> str:
                 f"User {user_name!r} already exists with UID {existing_uid}, "
                 f"expected {uid}"
             )
-        loguru.logger.debug("User {!r} already exists", user_name)
         return user_name
 
     # Only a group created here may be removed when useradd fails

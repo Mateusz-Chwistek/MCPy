@@ -49,7 +49,8 @@ def _loadRegistry() -> dict[str, int]:
         return {}
 
     try:
-        registry: typing.Any = json.loads(registry_path.read_text(encoding="utf-8"))
+        # utf-8-sig also reads a file that starts with a BOM, e.g. after a manual fix
+        registry: typing.Any = json.loads(registry_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as error:
         loguru.logger.error("Registry {} is not valid JSON: {}", registry_path, error)
         raise

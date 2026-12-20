@@ -124,7 +124,8 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
             f"the definition is too large, the limit is {TOOLS_MAX_MANIFEST_SIZE} bytes"
         )
 
-    manifest: typing.Any = json.loads(raw_manifest.decode("utf-8"))
+    # utf-8-sig also reads a file that starts with a BOM, which Windows editors add
+    manifest: typing.Any = json.loads(raw_manifest.decode("utf-8-sig"))
     if not isinstance(manifest, dict):
         raise TypeError("manifest must be a JSON object")
     if _measureDepth(manifest) > TOOLS_MAX_MANIFEST_DEPTH:

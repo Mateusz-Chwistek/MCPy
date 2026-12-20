@@ -21,6 +21,7 @@ from .constants import (
     TOOLS_CODE_DIR_MODE,
     TOOLS_DEFAULT_LIMITS,
     TOOLS_DIR,
+    TOOLS_LIMIT_RANGES,
     TOOLS_MANIFEST_FILE,
     TOOLS_MAX_MANIFEST_DEPTH,
     TOOLS_MAX_MANIFEST_SIZE,
@@ -110,7 +111,8 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
         ``TOOLS_MAX_MANIFEST_SIZE`` or nested deeper than
         ``TOOLS_MAX_MANIFEST_DEPTH``, a key is unknown, a required key is missing,
         the timeout is not positive, the port is not between ``TOOLS_MIN_PORT`` and
-        65535 or the parameters are not a valid JSON Schema of an object.
+        65535, a limit is unknown or outside ``TOOLS_LIMIT_RANGES`` or the
+        parameters are not a valid JSON Schema of an object.
     :raises TypeError: When the manifest is not a JSON object or a key has
         the wrong type.
     """
@@ -193,15 +195,19 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
     if limits is not None:
         limit_name: typing.Any
         limit_value: typing.Any
+        low: int
+        high: int
         for limit_name, limit_value in limits.items():
             # A typo would otherwise silently fall back to the default
             if limit_name not in TOOLS_DEFAULT_LIMITS:
                 raise ValueError(f"unknown limit '{limit_name}'")
             if type(limit_value) is not int:
                 raise TypeError(f"limit '{limit_name}' must be of type int")
-            if limit_value <= 0:
+            low, high = TOOLS_LIMIT_RANGES[limit_name]
+            if not low <= limit_value <= high:
                 raise ValueError(
-                    f"limit '{limit_name}' must be greater than 0, got {limit_value}"
+                    f"limit '{limit_name}' must be between {low} and {high}, "
+                    f"got {limit_value}"
                 )
 
     return manifest

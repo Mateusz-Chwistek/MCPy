@@ -75,6 +75,16 @@ TOOLS_DEFAULT_LIMITS: dict[str, int] = {
     "max_open_files": 1024,
 }
 
+# Lowest and highest value a manifest may give every limit. A lower one leaves a tool
+# that starts but fails every call, a higher one is a typo or overflows the kernel
+TOOLS_LIMIT_RANGES: dict[str, tuple[int, int]] = {
+    "memory_mb": (256, 1048576),
+    "cpus": (1, 1024),
+    "max_file_mb": (1, 1048576),
+    "max_threads": (8, 65536),
+    "max_open_files": (64, 1048576),
+}
+
 # Folders Docker mounts writable for everyone, closed by the runner
 TOOLS_LOCKED_RUNTIME_DIRS: tuple[str, ...] = ("/dev/shm", "/dev/mqueue")
 

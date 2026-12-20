@@ -21,7 +21,7 @@ def setupLogger(verbose_level: str) -> None:
     Set up loguru with a console sink and a rotating file sink in ``LOG_DIR``.
 
     :param verbose_level: Value of ``MCP_VERBOSE_LEVEL``, a key of
-        ``LOG_VERBOSE_LEVELS``. ``NONE`` leaves the console without logs.
+        ``LOG_VERBOSE_LEVELS`` in any letter case. ``NONE`` leaves the console without logs.
     :type verbose_level: str
     """
 
@@ -31,7 +31,7 @@ def setupLogger(verbose_level: str) -> None:
 
     # Drops the default sink of loguru
     loguru.logger.remove()
-    console_level: str | None = LOG_VERBOSE_LEVELS[verbose_level]
+    console_level: str | None = LOG_VERBOSE_LEVELS[verbose_level.upper()]
     if console_level is not None:
         loguru.logger.add(sys.stderr, level=console_level, diagnose=LOG_DIAGNOSE)
     loguru.logger.add(

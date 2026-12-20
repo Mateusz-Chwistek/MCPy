@@ -210,9 +210,6 @@ PROXY_RESULT_PREAMBLE: str = (
 # Bytes, longest request of the proxy that the runner reads
 PROXY_MAX_REQUEST_LENGTH: int = 1024
 
-# Request of the proxy, answered with the tool list
-PROXY_REQUEST_LIST_TOOLS: str = "list_tools"
-
 # Request of the proxy, followed by a tool id and a generation, e.g. kill_tool 3 7
 PROXY_REQUEST_KILL_TOOL: str = "kill_tool"
 

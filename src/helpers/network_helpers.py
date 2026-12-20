@@ -1,4 +1,5 @@
 import ctypes
+import pathlib
 import subprocess
 
 import loguru
@@ -113,6 +114,153 @@ def _ensureRule(base: list[str], rule: list[str]) -> None:
         _runIptables([*base, "-A", *rule])
 
 
+def _hasIpv6Address() -> bool:
+    """
+    Tell whether the container has any IPv6 address, ``::1`` included.
+
+    A tool could reach the services of other tools over any of them, so only a
+    container without IPv6 at all can do without ``ip6tables``.
+
+    :return: False when IPv6 is off in the kernel.
+    :rtype: bool
+    """
+
+    # The file is missing when the kernel was started without IPv6
+    try:
+        return bool(pathlib.Path("/proc/net/if_inet6").read_text().strip())
+    except FileNotFoundError:
+        return False
+
+
+def _addRules(program: str, tool_uids: str) -> None:
+    """
+    Build the chain of the tools and its jumps for one of ``iptables`` and
+    ``ip6tables``.
+
+    :param program: ``iptables`` or ``ip6tables``.
+    :type program: str
+
+    :param tool_uids: The UID range of tool users, as ``first-last``.
+    :type tool_uids: str
+
+    :raises OSError: When the program cannot be started.
+    :raises TimeoutExpired: When a command runs longer than
+        ``NETWORK_COMMAND_TIMEOUT``.
+    :raises CalledProcessError: When a rule cannot be added.
+    """
+
+    # -w waits for the lock instead of failing when another command holds it
+    base: list[str] = [program, "-w"]
+
+    # Step 1: create the chain, or empty it when it exists from an earlier start
+    _runIptables([*base, "-N", NETWORK_CHAIN], check=False)
+    _runIptables([*base, "-F", NETWORK_CHAIN])
+
+    # Step 2: let through the answers of tool services to their clients
+    _runIptables(
+        [
+            *base,
+            "-A",
+            NETWORK_CHAIN,
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "ESTABLISHED,RELATED",
+            "-j",
+            "RETURN",
+        ]
+    )
+    # Step 3: let through the DNS server of Docker, which has an IPv4 address
+    # only. Only port 53 is let through, as Docker moves the query to another
+    # port of the same address, the original port is matched. Every other
+    # port of that address is a port of this container, e.g. of another tool
+    if program == "iptables":
+        protocol: str
+        for protocol in ("udp", "tcp"):
+            _runIptables(
+                [
+                    *base,
+                    "-A",
+                    NETWORK_CHAIN,
+                    "-p",
+                    protocol,
+                    "-d",
+                    NETWORK_DOCKER_DNS,
+                    "-m",
+                    "conntrack",
+                    "--ctorigdstport",
+                    "53",
+                    "-j",
+                    "RETURN",
+                ]
+            )
+    # Step 4: reject every other connection to an address of the container
+    _runIptables(
+        [
+            *base,
+            "-A",
+            NETWORK_CHAIN,
+            "-m",
+            "addrtype",
+            "--dst-type",
+            "LOCAL",
+            "-j",
+            "REJECT",
+        ]
+    )
+
+    # Step 5: send the traffic of tool users through the chain
+    jump_rule: list[str] = [
+        "OUTPUT",
+        "-m",
+        "owner",
+        "--uid-owner",
+        tool_uids,
+        "-j",
+        NETWORK_CHAIN,
+    ]
+    _ensureRule(base, jump_rule)
+
+    # Step 6: drop incoming UDP that is not an answer. Broadcast and
+    # multicast sent by a tool come back through this chain, so tools
+    # cannot reach each other over UDP, and none can serve UDP
+    _ensureRule(
+        base,
+        [
+            "INPUT",
+            "-p",
+            "udp",
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "ESTABLISHED,RELATED",
+            "-j",
+            "ACCEPT",
+        ],
+    )
+    # A query to the DNS server of Docker also passes through this chain.
+    # The original port is matched, because Docker moves the query to
+    # another port of the same address
+    if program == "iptables":
+        _ensureRule(
+            base,
+            [
+                "INPUT",
+                "-p",
+                "udp",
+                "-d",
+                NETWORK_DOCKER_DNS,
+                "-m",
+                "conntrack",
+                "--ctorigdstport",
+                "53",
+                "-j",
+                "ACCEPT",
+            ],
+        )
+    _ensureRule(base, ["INPUT", "-p", "udp", "-j", "DROP"])
+
+
 def isolateToolNetwork() -> None:
     """
     Block connections of tool users to any address of the container itself,
@@ -121,127 +269,34 @@ def isolateToolNetwork() -> None:
 
     Safe to run again, the rules are rebuilt.
 
-    :raises OSError: When ``iptables`` cannot be started.
-    :raises TimeoutExpired: When a command runs longer than
-        ``NETWORK_COMMAND_TIMEOUT``.
-    :raises CalledProcessError: When a rule cannot be added, e.g. because
-        the container lacks the ``NET_ADMIN`` capability.
+    :raises OSError: When ``iptables`` or ``ip6tables`` cannot be started or
+        fails, with a hint about the likely cause.
     """
 
     tool_uids: str = f"{USERS_MIN_UID}-{USERS_MAX_UID}"
 
+    programs: list[str] = ["iptables"]
+    if _hasIpv6Address():
+        programs.append("ip6tables")
+    else:
+        loguru.logger.warning(
+            "The container has no IPv6 address, IPv6 is off, so ip6tables is skipped"
+        )
+
     program: str
-    for program in ("iptables", "ip6tables"):
-        # -w waits for the lock instead of failing when another command holds it
-        base: list[str] = [program, "-w"]
-
-        # Step 1: create the chain, or empty it when it exists from an earlier start
-        _runIptables([*base, "-N", NETWORK_CHAIN], check=False)
-        _runIptables([*base, "-F", NETWORK_CHAIN])
-
-        # Step 2: let through the answers of tool services to their clients
-        _runIptables(
-            [
-                *base,
-                "-A",
-                NETWORK_CHAIN,
-                "-m",
-                "conntrack",
-                "--ctstate",
-                "ESTABLISHED,RELATED",
-                "-j",
-                "RETURN",
-            ]
-        )
-        # Step 3: let through the DNS server of Docker, which has an IPv4 address
-        # only. Only port 53 is let through, as Docker moves the query to another
-        # port of the same address, the original port is matched. Every other
-        # port of that address is a port of this container, e.g. of another tool
-        if program == "iptables":
-            protocol: str
-            for protocol in ("udp", "tcp"):
-                _runIptables(
-                    [
-                        *base,
-                        "-A",
-                        NETWORK_CHAIN,
-                        "-p",
-                        protocol,
-                        "-d",
-                        NETWORK_DOCKER_DNS,
-                        "-m",
-                        "conntrack",
-                        "--ctorigdstport",
-                        "53",
-                        "-j",
-                        "RETURN",
-                    ]
-                )
-        # Step 4: reject every other connection to an address of the container
-        _runIptables(
-            [
-                *base,
-                "-A",
-                NETWORK_CHAIN,
-                "-m",
-                "addrtype",
-                "--dst-type",
-                "LOCAL",
-                "-j",
-                "REJECT",
-            ]
-        )
-
-        # Step 5: send the traffic of tool users through the chain
-        jump_rule: list[str] = [
-            "OUTPUT",
-            "-m",
-            "owner",
-            "--uid-owner",
-            tool_uids,
-            "-j",
-            NETWORK_CHAIN,
-        ]
-        _ensureRule(base, jump_rule)
-
-        # Step 6: drop incoming UDP that is not an answer. Broadcast and
-        # multicast sent by a tool come back through this chain, so tools
-        # cannot reach each other over UDP, and none can serve UDP
-        _ensureRule(
-            base,
-            [
-                "INPUT",
-                "-p",
-                "udp",
-                "-m",
-                "conntrack",
-                "--ctstate",
-                "ESTABLISHED,RELATED",
-                "-j",
-                "ACCEPT",
-            ],
-        )
-        # A query to the DNS server of Docker also passes through this chain.
-        # The original port is matched, because Docker moves the query to
-        # another port of the same address
-        if program == "iptables":
-            _ensureRule(
-                base,
-                [
-                    "INPUT",
-                    "-p",
-                    "udp",
-                    "-d",
-                    NETWORK_DOCKER_DNS,
-                    "-m",
-                    "conntrack",
-                    "--ctorigdstport",
-                    "53",
-                    "-j",
-                    "ACCEPT",
-                ],
+    for program in programs:
+        try:
+            _addRules(program, tool_uids)
+        except (OSError, subprocess.SubprocessError) as error:
+            # iptables needs the same NET_ADMIN, so a failure of only ip6tables
+            # points to the host
+            hint: str = (
+                "the container may lack NET_ADMIN"
+                if program == "iptables"
+                else "iptables works, so the host may lack the ip6tables kernel "
+                "modules while IPv6 is on"
             )
-        _ensureRule(base, ["INPUT", "-p", "udp", "-j", "DROP"])
+            raise OSError(f"{program} failed, {hint}: {error}") from error
 
     loguru.logger.info(
         "Tool users (UID {}) cannot connect to addresses of the container",

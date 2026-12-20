@@ -29,11 +29,12 @@ def _isVerboseLevel(value: str) -> bool:
     :param value: Value of ``MCP_VERBOSE_LEVEL``.
     :type value: str
 
-    :return: True when the value is a key of ``LOG_VERBOSE_LEVELS``.
+    :return: True when the value is a key of ``LOG_VERBOSE_LEVELS``, in any
+        letter case.
     :rtype: bool
     """
 
-    return value in LOG_VERBOSE_LEVELS
+    return value.upper() in LOG_VERBOSE_LEVELS
 
 
 def _isPort(value: int) -> bool:

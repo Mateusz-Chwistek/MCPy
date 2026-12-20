@@ -417,9 +417,12 @@ def listTools() -> list[Tool]:
             loguru.logger.info("Skipping {!r}: not a directory", tool_dir.name)
             continue
 
-        # Hidden directories, e.g. caches of editors and linters
-        if tool_dir.name.startswith("."):
-            loguru.logger.info("Skipping {!r}: hidden directory", tool_dir.name)
+        # Hidden directories, e.g. caches of editors and linters, and caches such
+        # as __pycache__
+        if tool_dir.name.startswith((".", "__")):
+            loguru.logger.info(
+                "Skipping {!r}: hidden or cache directory", tool_dir.name
+            )
             continue
 
         # The copy of a link would hold what it points to

@@ -10,6 +10,30 @@ import loguru
 from .constants import USERS_MAX_UID, USERS_MIN_UID, USERS_NAME_PREFIX
 
 
+def _runCommand(command: list[str]) -> None:
+    """
+    Run a command that manages users or groups, and log its error output when
+    it fails.
+
+    :param command: The command and its arguments.
+    :type command: list[str]
+
+    :raises OSError: When the command cannot be started.
+    :raises CalledProcessError: When the command fails.
+    """
+
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as error:
+        loguru.logger.error(
+            "Command {!r} exited with code {}: {}",
+            command,
+            error.returncode,
+            error.stderr.strip(),
+        )
+        raise
+
+
 def _addGroup(uid: int, user_name: str) -> None:
     """
     Create the system group of a tool user with ``groupadd``.
@@ -27,16 +51,7 @@ def _addGroup(uid: int, user_name: str) -> None:
 
     # Explicit GID equal to UID, so neither ID collides with anything on the host
     command: list[str] = ["groupadd", "--system", "--gid", str(uid), user_name]
-    try:
-        subprocess.run(command, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as error:
-        loguru.logger.error(
-            "Command {!r} exited with code {}: {}",
-            command,
-            error.returncode,
-            error.stderr.strip(),
-        )
-        raise
+    _runCommand(command)
 
 
 def _addUser(uid: int, user_name: str) -> None:
@@ -71,16 +86,7 @@ def _addUser(uid: int, user_name: str) -> None:
         "/usr/sbin/nologin",
         user_name,
     ]
-    try:
-        subprocess.run(command, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as error:
-        loguru.logger.error(
-            "Command {!r} exited with code {}: {}",
-            command,
-            error.returncode,
-            error.stderr.strip(),
-        )
-        raise
+    _runCommand(command)
 
 
 def _deleteGroup(user_name: str) -> None:
@@ -95,16 +101,7 @@ def _deleteGroup(user_name: str) -> None:
     """
 
     command: list[str] = ["groupdel", user_name]
-    try:
-        subprocess.run(command, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as error:
-        loguru.logger.error(
-            "Command {!r} exited with code {}: {}",
-            command,
-            error.returncode,
-            error.stderr.strip(),
-        )
-        raise
+    _runCommand(command)
 
 
 def createToolUser(uid: int) -> str:

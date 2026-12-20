@@ -20,7 +20,6 @@ from .constants import (
     PROXY_LIMITS,
     PROXY_MAX_REQUEST_LENGTH,
     PROXY_REQUEST_KILL_TOOL,
-    PROXY_REQUEST_LIST_TOOLS,
     PROXY_RUNNER_SOCKET,
     PROXY_STATE_READY,
     PROXY_STATE_RESTARTING,
@@ -359,18 +358,13 @@ class ProxyManager:
 
     def _handleRequest(self, request: str) -> None:
         """
-        Handle one request of the proxy, ``list_tools`` or
-        ``kill_tool <id> <generation>``.
+        Handle one request of the proxy, ``kill_tool <id> <generation>``.
 
         :param request: The request line, without its newline.
         :type request: str
         """
 
         fields: list[str] = request.split()
-        if fields == [PROXY_REQUEST_LIST_TOOLS]:
-            self.pushToolList()
-            return
-
         if len(fields) == 3 and fields[0] == PROXY_REQUEST_KILL_TOOL:
             # A bad number would otherwise end the thread that reads the requests
             try:

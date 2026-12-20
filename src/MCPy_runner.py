@@ -292,8 +292,8 @@ def main() -> None:
 
     try:
         tools: list[Tool] = listTools()
-    except NotADirectoryError as error:
-        loguru.logger.critical("{}", error)
+    except OSError as error:
+        loguru.logger.critical("Cannot list the tools: {}", error)
         sys.exit(1)
 
     # A tool could otherwise take the port of the proxy or of another tool
@@ -306,10 +306,8 @@ def main() -> None:
     # Before anything runs as a tool user, including the package installs
     try:
         isolateToolNetwork()
-    except (OSError, subprocess.SubprocessError) as error:
-        loguru.logger.critical(
-            "Cannot isolate the network of the tools, is NET_ADMIN granted? {}", error
-        )
+    except OSError as error:
+        loguru.logger.critical("Cannot isolate the network of the tools: {}", error)
         sys.exit(1)
 
     # Nothing needs it after the rules are set, and the runner stays root

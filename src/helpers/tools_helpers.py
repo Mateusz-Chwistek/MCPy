@@ -82,9 +82,9 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
     :raises OSError: When the file cannot be read.
     :raises json.JSONDecodeError: When the file is not valid JSON.
     :raises ValueError: When the file is larger than
-        ``TOOLS_MAX_MANIFEST_SIZE``, a required key is missing, the timeout is not
-        positive, the port is not between ``TOOLS_MIN_PORT`` and 65535 or the
-        parameters are not a valid JSON Schema of an object.
+        ``TOOLS_MAX_MANIFEST_SIZE``, a key is unknown, a required key is missing,
+        the timeout is not positive, the port is not between ``TOOLS_MIN_PORT`` and
+        65535 or the parameters are not a valid JSON Schema of an object.
     :raises TypeError: When the manifest is not a JSON object or a key has
         the wrong type.
     """
@@ -107,9 +107,16 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
         ("timeout", int),
         ("port", int),
         ("resend", bool),
+        ("limits", dict),
     ]
 
+    # First, so a typo in a required key is named instead of called missing
+    known_keys: set[str] = {name for name, _ in required_keys + optional_keys}
     key: str
+    for key in manifest:
+        if key not in known_keys:
+            raise ValueError(f"unknown key {key!r}")
+
     key_type: type
     for key, key_type in required_keys:
         if key not in manifest:
@@ -150,9 +157,6 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
 
     limits: typing.Any = manifest.get("limits")
     if limits is not None:
-        if not isinstance(limits, dict):
-            raise TypeError("key 'limits' must be of type dict")
-
         limit_name: typing.Any
         limit_value: typing.Any
         for limit_name, limit_value in limits.items():

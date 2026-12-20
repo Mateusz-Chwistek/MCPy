@@ -4,7 +4,8 @@ import logging
 from fastmcp.exceptions import ToolError
 
 # A bigger tool: manifest.json with "timeout", "resend", "port" and "limits",
-# requirements.txt with its own packages, a web panel and code split into a helpers folder.
+# requirements.txt with its own packages, settings in a .env file, a web panel and
+# code split into a helpers folder.
 # Import your own modules with relative imports (the leading dot)
 from .helpers import panel, storage
 

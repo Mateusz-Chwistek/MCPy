@@ -1,5 +1,9 @@
 import logging
+import os
 import pathlib
+
+# dotenv comes with the server, it does not belong in requirements.txt
+import dotenv
 
 #################### Logging ####################
 
@@ -7,14 +11,22 @@ import pathlib
 # tool name added
 logger: logging.Logger = logging.getLogger(__name__)
 
+#################### Settings ####################
+
+# Settings and secrets of a tool belong in a .env file next to its tool.py. Other
+# tools cannot read it, and no variable of compose.yaml or config/.env reaches a tool.
+# Copy .env.example to .env to try it, a change works after a restart of the server.
+# A missing file is fine, the fallbacks below are used then
+dotenv.load_dotenv(pathlib.Path(__file__).parent.parent / ".env")
+
+# Text of a tool that has saved nothing yet
+DEFAULT_TEXT: str = os.environ.get("GREETING_DEFAULT_TEXT", "hello")
+
 #################### Storage ####################
 
 # Save files with relative paths. A tool runs in its own data folder, which survives
 # restarts and which other tools cannot read. Its code folder is read-only
 TEXT_FILE: pathlib.Path = pathlib.Path("greeting.txt")
-
-# Text of a tool that has saved nothing yet
-DEFAULT_TEXT: str = "hello"
 
 
 def loadText() -> str:

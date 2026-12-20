@@ -648,12 +648,14 @@ class ReadyServer(uvicorn.Server):
 
     async def startup(self, sockets: list[typing.Any] | None = None) -> None:
         """
-        Start the server and send ``WRAPPER_READY_MARKER`` once it is up.
+        Start the server and send ``WRAPPER_READY_MARKER`` once it is up, unless it
+        is being stopped already.
 
         :param sockets: Sockets passed on by uvicorn.
         :type sockets: list[Any] | None
         """
 
         await super().startup(sockets=sockets)
-        if self.started:
+        # The service of a tool may have failed while the server was starting
+        if self.started and not self.should_exit:
             writeMessage(constants.WRAPPER_READY_MARKER)

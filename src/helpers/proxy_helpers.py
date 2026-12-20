@@ -137,6 +137,9 @@ class ProxyManager:
         # Held while a message is built and sent, so the last message sent
         # always holds the latest state
         self._send_lock: threading.Lock = threading.Lock()
+        # Held while _connection changes, only for a moment. Taken after _send_lock
+        # when both are needed
+        self._connection_lock: threading.Lock = threading.Lock()
 
         self._process: subprocess.Popen[bytes] | None = None
         self._watch_thread: threading.Thread | None = None
@@ -300,7 +303,7 @@ class ProxyManager:
                 socket.SO_SNDTIMEO,
                 struct.pack("ll", _SEND_TIMEOUT, 0),
             )
-            with self._send_lock:
+            with self._send_lock, self._connection_lock:
                 old_connection: socket.socket | None = self._connection
                 self._connection = connection
             self._closeConnection(old_connection)
@@ -323,9 +326,10 @@ class ProxyManager:
 
         if connection is None:
             return
-        # Not under _send_lock: pushToolList calls this while it holds it
-        if self._connection is connection:
-            self._connection = None
+        # Not _send_lock: pushToolList calls this while it holds it
+        with self._connection_lock:
+            if self._connection is connection:
+                self._connection = None
         # shutdown wakes the thread blocked in recv(), close alone does not
         with contextlib.suppress(OSError):
             connection.shutdown(socket.SHUT_RDWR)

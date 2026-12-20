@@ -586,7 +586,8 @@ def _giveUpTool(tool_meta: ToolMeta) -> None:
     """
 
     tool_name: str = tool_meta.tool.name
-    tool_meta.is_available = False
+    with tool_meta.start_lock:
+        tool_meta.is_available = False
     loguru.logger.error(
         "Tool {!r} ended {} times in a row, each within {} s of being ready, giving up",
         tool_name,
@@ -859,7 +860,9 @@ def terminateProcesses(processes: list[subprocess.Popen[bytes]]) -> None:
 
     process: subprocess.Popen[bytes]
     for process in processes:
-        signalProcessGroup(process, signal.SIGTERM)
+        # The PID of an ended process may belong to another one by now
+        if process.poll() is None:
+            signalProcessGroup(process, signal.SIGTERM)
 
     deadline: float = time.monotonic() + WRAPPER_STOP_TIMEOUT
     for process in processes:
@@ -951,8 +954,8 @@ def killToolProcess(tool_meta: ToolMeta, generation: int) -> bool:
     """
     Kill the process of a tool at the request of the proxy.
 
-    Nothing happens when ``generation`` is not the current process or the tool is not
-    ready.
+    Nothing happens when ``generation`` is not the current process, the process has
+    ended already or the tool is not ready.
 
     :param tool_meta: The tool to kill.
     :type tool_meta: ToolMeta
@@ -972,6 +975,8 @@ def killToolProcess(tool_meta: ToolMeta, generation: int) -> bool:
             or not tool_meta.is_available
             or not tool_meta.is_ready
             or tool_meta.generation != generation
+            # Ended on its own, which has to count as a crash
+            or process.poll() is not None
         ):
             return False
         tool_meta.kill_requested = True

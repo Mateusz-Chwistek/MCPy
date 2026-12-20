@@ -85,7 +85,7 @@ from .constants import (
     WRAPPER_UMASK,
 )
 from .dependencies_helpers import installToolDependencies
-from .logging_helpers import setupLogger
+from .logging_helpers import setThreadErrorHandler, setupLogger
 from .network_helpers import (
     dropNetworkAdmin,
     isolateToolNetwork,
@@ -227,6 +227,7 @@ __all__ = [
     "killToolProcess",
     "listTools",
     "loadSettings",
+    "setThreadErrorHandler",
     "setupLogger",
     "startToolProcess",
     "stopToolProcesses",

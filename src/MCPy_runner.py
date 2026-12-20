@@ -42,6 +42,7 @@ from helpers import (
     isolateToolNetwork,
     listTools,
     loadSettings,
+    setThreadErrorHandler,
     setupLogger,
     startToolProcess,
     stopToolProcesses,
@@ -120,6 +121,29 @@ def main() -> None:
         sys.exit(1)
 
     setupLogger(settings["MCP_VERBOSE_LEVEL"])
+
+    exit_code: int = 0
+    is_stopping: bool = False
+
+    def shutDown() -> None:
+        """
+        Stop the runner with exit code 1, from any thread.
+
+        Nothing happens when the runner is being stopped already.
+        """
+
+        nonlocal exit_code, is_stopping
+        # A second signal would interrupt the cleanup
+        if is_stopping:
+            return
+        is_stopping = True
+        exit_code = 1
+        # The main thread waits in signal.pause(), so the kernel gives it the signal
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    # Before the first thread starts. Without one of its threads the runner would
+    # keep running with a part of it dead
+    setThreadErrorHandler(shutDown)
 
     reload_packages: bool = settings["MCP_RELOAD_PACKAGES"]
     if reload_packages:
@@ -325,18 +349,6 @@ def main() -> None:
 
     loguru.logger.info("{} of {} tool(s) running", len(tools_meta), len(tools))
 
-    exit_code: int = 0
-
-    def shutDown() -> None:
-        """
-        Stop the runner with exit code 1, from any thread.
-        """
-
-        nonlocal exit_code
-        exit_code = 1
-        # The main thread waits in signal.pause(), so the kernel gives it the signal
-        os.kill(os.getpid(), signal.SIGTERM)
-
     proxy_manager: ProxyManager = ProxyManager(
         list(tools_meta.values()),
         proxy_listen_sockets,
@@ -361,6 +373,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
 
+    is_stopping = True
     loguru.logger.info("Stopping the proxy and {} tool(s)", len(tools_meta))
     proxy_manager.stop()
     proxy_listen_socket: socket.socket

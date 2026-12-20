@@ -59,6 +59,12 @@ _PEER_CREDENTIALS_FORMAT: str = "3i"
 _SEND_TIMEOUT: int = 5
 
 
+class ProxyStoppingError(RuntimeError):
+    """
+    Error of a proxy start cut short because the proxy is being stopped for good.
+    """
+
+
 def _getToolState(tool_meta: ToolMeta) -> str:
     """
     Name the state of a tool as the proxy sees it.
@@ -247,6 +253,9 @@ class ProxyManager:
 
         :param channel_socket: The listening channel socket.
         :type channel_socket: socket.socket
+
+        :raises OSError: When a connection cannot be accepted while the proxy is
+            not being stopped.
         """
 
         while True:
@@ -255,7 +264,9 @@ class ProxyManager:
                 connection, _ = channel_socket.accept()
             except OSError:
                 # The channel was closed by stop()
-                return
+                if self._stopping.is_set():
+                    return
+                raise
 
             credentials: bytes = connection.getsockopt(
                 socket.SOL_SOCKET,
@@ -392,7 +403,7 @@ class ProxyManager:
         :raises OSError: When the process cannot be created.
         :raises LookupError: When ``PROXY_USER`` or ``SOCKETS_GROUP`` does not
             exist.
-        :raises RuntimeError: When the proxy is being stopped for good.
+        :raises ProxyStoppingError: When the proxy is being stopped for good.
         """
 
         command: list[str] = buildWrapperCommand(
@@ -415,7 +426,7 @@ class ProxyManager:
         ready: threading.Event = threading.Event()
         with self._start_lock:
             if self._stopping.is_set():
-                raise RuntimeError("the proxy is being stopped")
+                raise ProxyStoppingError("the proxy is being stopped")
 
             process: subprocess.Popen[bytes] = spawnWrapperProcess(
                 command,
@@ -426,13 +437,15 @@ class ProxyManager:
                 environment,
             )
             self._process = process
-            self._watch_thread = threading.Thread(
+            watch_thread: threading.Thread = threading.Thread(
                 target=self._watchProcess,
                 args=(process, ready, is_restart),
                 name="watch-proxy",
                 daemon=True,
             )
-            self._watch_thread.start()
+            watch_thread.start()
+            # Only once it runs, a thread that never started cannot be joined
+            self._watch_thread = watch_thread
 
         return process, ready
 
@@ -478,7 +491,7 @@ class ProxyManager:
         )
         try:
             new_process, new_ready = self._spawnProcess(is_restart=True)
-        except RuntimeError:
+        except ProxyStoppingError:
             return
         except OSError as error:
             loguru.logger.critical("Proxy cannot be started: {}", error)

@@ -1,5 +1,7 @@
+import collections.abc
 import pathlib
 import sys
+import threading
 
 import loguru
 
@@ -39,3 +41,30 @@ def setupLogger(verbose_level: str) -> None:
         retention=LOG_KEEP_LAST_LOGS,
         diagnose=LOG_DIAGNOSE,
     )
+
+
+def setThreadErrorHandler(on_error: collections.abc.Callable[[], None]) -> None:
+    """
+    Log every exception nobody caught in a thread, then call ``on_error``.
+
+    :param on_error: Called in the thread that failed, after the log record.
+    :type on_error: Callable[[], None]
+    """
+
+    def handleThreadError(arguments: threading.ExceptHookArgs) -> None:
+        """
+        Log the exception with its thread and traceback.
+
+        :param arguments: Exception details passed by the threading module.
+        :type arguments: threading.ExceptHookArgs
+        """
+
+        thread_name: str = arguments.thread.name if arguments.thread else "unknown"
+        loguru.logger.opt(exception=arguments.exc_value).critical(
+            "Thread {!r} failed, shutting down: {!r}",
+            thread_name,
+            arguments.exc_value,
+        )
+        on_error()
+
+    threading.excepthook = handleThreadError

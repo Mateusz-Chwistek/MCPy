@@ -210,13 +210,17 @@ def _forwardProcessOutput(
             ):
                 pass
 
-        line: str = _ANSI_ESCAPE_REGEX.sub(
-            "", raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
-        )
-        if line == WRAPPER_READY_MARKER:
-            ready.set()
-        else:
-            _logToolLine(process_name, line, is_cut)
+        # The text comes from the tool, which must not be able to stop the runner
+        try:
+            line: str = _ANSI_ESCAPE_REGEX.sub(
+                "", raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            )
+            if line == WRAPPER_READY_MARKER:
+                ready.set()
+            else:
+                _logToolLine(process_name, line, is_cut)
+        except Exception:  # noqa: BLE001
+            loguru.logger.exception("Cannot log a line of {!r}", process_name)
 
         if limited_process is not None and is_over_budget:
             loguru.logger.error(
@@ -801,13 +805,15 @@ def _spawnToolProcess(
         tool_meta.generation += 1
         tool_meta.is_ready = False
         tool_meta.kill_requested = False
-        tool_meta.watch_thread = threading.Thread(
+        watch_thread: threading.Thread = threading.Thread(
             target=_watchToolProcess,
             args=(tool_meta, process, ready, unavailable, is_restart),
-            name=f"watch-{tool_meta.user_name}",
+            name=f"watch-{tool_name}",
             daemon=True,
         )
-        tool_meta.watch_thread.start()
+        watch_thread.start()
+        # Only once it runs, a thread that never started cannot be joined
+        tool_meta.watch_thread = watch_thread
 
     return process, ready
 

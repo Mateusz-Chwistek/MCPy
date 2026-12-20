@@ -106,7 +106,7 @@ WRAPPER_CORE_DUMP_LIMIT: int = 1
 WRAPPER_UMASK: int = 0o022
 
 # Seconds a tool may take from start to WRAPPER_READY_MARKER
-WRAPPER_READY_TIMEOUT: int = 60
+WRAPPER_READY_TIMEOUT: int = 30
 
 # Restarts in a row before a tool or the proxy is given up
 WRAPPER_MAX_RESTARTS: int = 3

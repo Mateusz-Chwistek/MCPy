@@ -278,18 +278,22 @@ def _runUv(command: list[str], user_name: str, cache_dir: pathlib.Path) -> None:
     process.wait()
     reader.join(DEPENDENCIES_OUTPUT_WAIT)
 
+    # Logged with repr, so the build code of a package cannot add fake lines to the log
+    output_text: str = output.decode("utf-8", errors="replace").strip()
     if is_timed_out:
         loguru.logger.error(
-            "Command {!r} timed out after {} s", command, DEPENDENCIES_INSTALL_TIMEOUT
+            "Command {!r} timed out after {} s: {!r}",
+            command,
+            DEPENDENCIES_INSTALL_TIMEOUT,
+            output_text,
         )
         raise subprocess.TimeoutExpired(command, DEPENDENCIES_INSTALL_TIMEOUT)
     if process.returncode != 0:
-        # repr, so the build code of a package cannot add fake lines to the log
         loguru.logger.error(
             "Command {!r} exited with code {}: {!r}",
             command,
             process.returncode,
-            output.decode("utf-8", errors="replace").strip(),
+            output_text,
         )
         raise subprocess.CalledProcessError(process.returncode, command)
 

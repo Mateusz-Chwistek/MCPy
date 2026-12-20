@@ -18,6 +18,10 @@ TOOLS_MANIFEST_FILE: str = "manifest.json"
 # message of at most PROXY_MAX_MESSAGE_LENGTH, a tool above this is skipped
 TOOLS_MAX_MANIFEST_SIZE: int = 256 * 1024
 
+# Deepest nesting of a manifest. From about 250 levels on the proxy cannot send the
+# tool list to clients, so one such tool would hide all the others
+TOOLS_MAX_MANIFEST_DEPTH: int = 100
+
 # Optional file with the packages of a tool, in pip format
 TOOLS_REQUIREMENTS_FILE: str = "requirements.txt"
 

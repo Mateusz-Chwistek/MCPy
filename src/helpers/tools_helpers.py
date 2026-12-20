@@ -22,6 +22,7 @@ from .constants import (
     TOOLS_DEFAULT_LIMITS,
     TOOLS_DIR,
     TOOLS_MANIFEST_FILE,
+    TOOLS_MAX_MANIFEST_DEPTH,
     TOOLS_MAX_MANIFEST_SIZE,
     TOOLS_MIN_PORT,
     TOOLS_NAME_PATTERN,
@@ -69,6 +70,30 @@ class Tool:
         }
 
 
+def _measureDepth(value: typing.Any) -> int:
+    """
+    Count how many levels of objects and lists a JSON value has.
+
+    :param value: The parsed JSON value.
+    :type value: Any
+
+    :return: The number of levels, 0 for a value that is neither.
+    :rtype: int
+    """
+
+    depth: int = 0
+    # Level by level, a recursive function would fail on the values it has to find
+    level: list[typing.Any] = [value]
+    while level := [item for item in level if isinstance(item, (dict, list))]:
+        depth += 1
+        level = [
+            child
+            for item in level
+            for child in (item.values() if isinstance(item, dict) else item)
+        ]
+    return depth
+
+
 def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
     """
     Read a tool manifest and check its keys and their types.
@@ -82,7 +107,8 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
     :raises OSError: When the file cannot be read.
     :raises json.JSONDecodeError: When the file is not valid JSON.
     :raises ValueError: When the file is larger than
-        ``TOOLS_MAX_MANIFEST_SIZE``, a key is unknown, a required key is missing,
+        ``TOOLS_MAX_MANIFEST_SIZE`` or nested deeper than
+        ``TOOLS_MAX_MANIFEST_DEPTH``, a key is unknown, a required key is missing,
         the timeout is not positive, the port is not between ``TOOLS_MIN_PORT`` and
         65535 or the parameters are not a valid JSON Schema of an object.
     :raises TypeError: When the manifest is not a JSON object or a key has
@@ -101,6 +127,10 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
     manifest: typing.Any = json.loads(raw_manifest.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise TypeError("manifest must be a JSON object")
+    if _measureDepth(manifest) > TOOLS_MAX_MANIFEST_DEPTH:
+        raise ValueError(
+            f"nested too deep, the limit is {TOOLS_MAX_MANIFEST_DEPTH} levels"
+        )
 
     required_keys: list[tuple[str, type]] = [("description", str), ("parameters", dict)]
     optional_keys: list[tuple[str, type]] = [
@@ -148,6 +178,9 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
     parameters: dict[str, typing.Any] = manifest["parameters"]
     if parameters.get("type") != "object":
         raise ValueError("key 'parameters' must be a schema of type 'object'")
+    # jsonschema itself fails with an unrelated error on any other type
+    if not isinstance(parameters.get("$schema", ""), str):
+        raise TypeError("key '$schema' in 'parameters' must be of type str")
     try:
         jsonschema.validators.validator_for(parameters).check_schema(parameters)
     except jsonschema.exceptions.SchemaError as error:
@@ -395,6 +428,14 @@ def listTools() -> list[Tool]:
         except OSError as ex:
             loguru.logger.error(
                 "Skipping tool {!r}: cannot read {}: {}",
+                tool_dir.name,
+                TOOLS_MANIFEST_FILE,
+                ex,
+            )
+        except Exception as ex:  # noqa: BLE001
+            # One broken tool must not stop the others, whatever its manifest causes
+            loguru.logger.error(
+                "Skipping tool {!r}: checking {} failed: {!r}",
                 tool_dir.name,
                 TOOLS_MANIFEST_FILE,
                 ex,

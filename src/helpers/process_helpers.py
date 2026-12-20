@@ -841,6 +841,9 @@ def startToolProcess(tool_meta: ToolMeta) -> None:
     if waitUntilReady(process, ready):
         _markReady(tool_meta, process)
         return
+    # The process may still report ready or end now, which must not restart it
+    with tool_meta.start_lock:
+        tool_meta.stopping.set()
     abortStart(process, watch_thread)
 
 

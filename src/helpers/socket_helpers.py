@@ -22,6 +22,22 @@ def getSocketPath(user_name: str) -> pathlib.Path:
     return pathlib.Path(SOCKETS_DIR) / f"{user_name}{SOCKETS_SUFFIX}"
 
 
+def removeOldSockets() -> None:
+    """
+    Remove the socket files left by the previous start, also of tools that are
+    gone.
+
+    ``SOCKETS_DIR`` lies in the container layer, so it outlives a restart.
+
+    :raises OSError: When a file cannot be removed.
+    """
+
+    socket_path: pathlib.Path
+    for socket_path in pathlib.Path(SOCKETS_DIR).glob(f"*{SOCKETS_SUFFIX}"):
+        if socket_path.is_socket():
+            socket_path.unlink()
+
+
 def createUnixSocket(socket_path: pathlib.Path) -> socket.socket:
     """
     Create a listening unix socket owned by ``root`` and ``SOCKETS_GROUP``,

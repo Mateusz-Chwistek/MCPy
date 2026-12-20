@@ -108,6 +108,7 @@ from .socket_helpers import (
     createTcpSockets,
     createUnixSocket,
     getSocketPath,
+    removeOldSockets,
 )
 from .tools_helpers import (
     Tool,
@@ -115,6 +116,7 @@ from .tools_helpers import (
     checkToolsDirPrivate,
     copyToolCode,
     listTools,
+    removeOldToolCopies,
 )
 from .tools_meta import ToolMeta
 from .users_helpers import createDataDir, createToolUser, createUserDir
@@ -231,6 +233,8 @@ __all__ = [
     "killToolProcess",
     "listTools",
     "loadSettings",
+    "removeOldSockets",
+    "removeOldToolCopies",
     "setThreadErrorHandler",
     "setupLogger",
     "startToolProcess",

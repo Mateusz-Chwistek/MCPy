@@ -42,6 +42,8 @@ from helpers import (
     isolateToolNetwork,
     listTools,
     loadSettings,
+    removeOldSockets,
+    removeOldToolCopies,
     setThreadErrorHandler,
     setupLogger,
     startToolProcess,
@@ -325,6 +327,16 @@ def main() -> None:
         loguru.logger.critical("Cannot check the tool registry: {}", error)
         sys.exit(1)
 
+    # Copies and sockets of tools removed since the previous start would stay forever
+    try:
+        removeOldToolCopies()
+        removeOldSockets()
+    except OSError as error:
+        loguru.logger.critical(
+            "Cannot remove the files of the previous start: {}", error
+        )
+        sys.exit(1)
+
     # Tools with a user, still waiting for their dependencies
     pending_tools_meta: list[ToolMeta] = []
 
@@ -358,7 +370,7 @@ def main() -> None:
 
         try:
             code_dir: pathlib.Path = copyToolCode(tool, user_name)
-        except (OSError, LookupError, subprocess.CalledProcessError) as error:
+        except (OSError, LookupError) as error:
             loguru.logger.error(
                 "Skipping tool {!r}: cannot copy it: {}", tool.name, error
             )

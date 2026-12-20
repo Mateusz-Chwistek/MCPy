@@ -295,10 +295,66 @@ def _rejectSymlink(path: pathlib.Path) -> None:
         raise FileNotFoundError(f"{path.name} is a symbolic link, it is not followed")
 
 
+def _isHiddenFolder(path: pathlib.Path) -> bool:
+    """
+    Tell whether a path is a hidden folder, which is left out of the copy of a tool.
+
+    :param path: The path to check.
+    :type path: pathlib.Path
+
+    :return: True for a folder whose name starts with a dot, False for a file
+        such as ``.env`` and for a symbolic link.
+    :rtype: bool
+    """
+
+    return path.name.startswith(".") and path.is_dir() and not path.is_symlink()
+
+
+def _rejectOutsideLinks(tool_dir: pathlib.Path) -> None:
+    """
+    Refuse a tool with a symbolic link that leads out of its folder.
+
+    The tool runs from a copy, where such a link would lead nowhere or to a
+    file the tool user cannot read.
+
+    :param tool_dir: Folder of the tool.
+    :type tool_dir: pathlib.Path
+
+    :raises FileNotFoundError: When a link is absolute or leads out of the folder.
+    """
+
+    real_tool_dir: pathlib.Path = tool_dir.resolve()
+    directory: str
+    dir_names: list[str]
+    file_names: list[str]
+    # A folder that cannot be listed is skipped here, copying the tool fails on it
+    for directory, dir_names, file_names in os.walk(tool_dir):
+        # Not copied, e.g. a .venv whose links point to the system Python
+        dir_names[:] = [
+            dir_name
+            for dir_name in dir_names
+            if not _isHiddenFolder(pathlib.Path(directory) / dir_name)
+        ]
+        name: str
+        for name in [*dir_names, *file_names]:
+            path: pathlib.Path = pathlib.Path(directory) / name
+            if not path.is_symlink():
+                continue
+            # An absolute link would lead to the original, which the tool cannot read
+            if os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(
+                real_tool_dir
+            ):
+                raise FileNotFoundError(
+                    f"symbolic link {str(path.relative_to(tool_dir))!r} leads out "
+                    "of the tool folder, it would not work in the copy the tool "
+                    "runs from"
+                )
+
+
 def _ignoreInToolCopy(directory: str, names: list[str]) -> set[str]:
     """
-    Choose what ``shutil.copytree`` leaves out of the copy of a tool: caches
-    and everything that is not a file, a folder or a symbolic link.
+    Choose what ``shutil.copytree`` leaves out of the copy of a tool: caches,
+    hidden folders and everything that is not a file, a folder or a symbolic link.
 
     A device or a pipe would be read by the ``runner`` as ``root`` and could
     block the copy or fill the disk.
@@ -316,6 +372,10 @@ def _ignoreInToolCopy(directory: str, names: list[str]) -> set[str]:
     ignored: set[str] = set(shutil.ignore_patterns("__pycache__")(directory, names))
     name: str
     for name in names:
+        # e.g. .git, .venv or .ruff_cache. Hidden files such as .env are copied
+        if _isHiddenFolder(pathlib.Path(directory) / name):
+            ignored.add(name)
+            continue
         mode: int = os.lstat(os.path.join(directory, name)).st_mode
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             loguru.logger.warning(
@@ -398,6 +458,7 @@ def listTools() -> list[Tool]:
 
             tool_requirements: pathlib.Path = tool_dir / TOOLS_REQUIREMENTS_FILE
             _rejectSymlink(tool_requirements)
+            _rejectOutsideLinks(tool_dir)
 
             tools.append(
                 Tool(
@@ -504,6 +565,22 @@ def checkToolsDirPrivate() -> None:
         )
 
 
+def removeOldToolCopies() -> None:
+    """
+    Remove the copies of the tools from the previous start, also of tools that
+    are gone from ``TOOLS_DIR``.
+
+    ``TOOLS_CODE_DIR`` lies in the container layer, so it outlives a restart.
+
+    :raises OSError: When a copy cannot be removed.
+    """
+
+    code_dir: pathlib.Path = pathlib.Path(TOOLS_CODE_DIR)
+    if code_dir.exists():
+        # rmtree removes symbolic links without following them
+        shutil.rmtree(code_dir)
+
+
 def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
     """
     Copy a tool to a folder that its user can read but not change.
@@ -521,9 +598,8 @@ def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
     :rtype: pathlib.Path
 
     :raises OSError: When the tool cannot be copied or the folder cannot be
-        given its owner and mode.
+        given its owner and mode, ``chmod`` included.
     :raises LookupError: When the group of the tool user does not exist.
-    :raises CalledProcessError: When ``chmod`` fails.
     """
 
     user_dir: pathlib.Path = pathlib.Path(TOOLS_CODE_DIR) / user_name
@@ -544,12 +620,18 @@ def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
     )
     # copytree keeps the modes from the host, which may hide files from the group
     # or carry setuid and setgid bits. Folders keep setgid unless it is removed
-    subprocess.run(
+    result: subprocess.CompletedProcess[str] = subprocess.run(
         ["chmod", "-R", "u=rwX,go=rX,u-s,g-s", str(code_dir)],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
+        errors="replace",
     )
+    if result.returncode != 0:
+        # The message of chmod names the file, the exit code alone says nothing
+        raise OSError(
+            f"chmod exited with code {result.returncode}: {result.stderr.strip()}"
+        )
 
     loguru.logger.info("Copied tool {!r} to {}", tool.name, code_dir)
     return code_dir

@@ -48,6 +48,8 @@ def _getUvEnvironment(cache_dir: pathlib.Path) -> dict[str, str]:
     """
 
     return TOOLS_ENVIRONMENT | {
+        # The tool user has no home, and build code may write there
+        "HOME": str(cache_dir),
         "UV_CACHE_DIR": str(cache_dir),
         # /tmp is closed to tool users, builds of packages go here instead
         "TMPDIR": str(cache_dir),
@@ -204,7 +206,9 @@ def _killOrphans(uid: int) -> None:
         )
 
 
-def _runUv(command: list[str], user_name: str, cache_dir: pathlib.Path) -> None:
+def _runUv(
+    command: list[str], user_name: str, cache_dir: pathlib.Path, work_dir: pathlib.Path
+) -> None:
     """
     Run a ``uv`` command as a tool user, then kill every process of that user.
 
@@ -218,6 +222,10 @@ def _runUv(command: list[str], user_name: str, cache_dir: pathlib.Path) -> None:
 
     :param cache_dir: The temporary uv cache of the install.
     :type cache_dir: pathlib.Path
+
+    :param work_dir: Working directory of ``uv``, which resolves relative paths
+        in the requirements against it.
+    :type work_dir: pathlib.Path
 
     :raises OSError: When ``uv`` cannot be started or the processes cannot
         be killed.
@@ -237,6 +245,7 @@ def _runUv(command: list[str], user_name: str, cache_dir: pathlib.Path) -> None:
             # uv writes its progress and errors to stderr
             stderr=subprocess.PIPE,
             env=_getUvEnvironment(cache_dir),
+            cwd=work_dir,
             user=user_name,
             group=user_name,
             # Without it the command would keep the supplementary groups of root
@@ -416,7 +425,9 @@ def installToolDependencies(
     try:
         _unlockPackages(packages_dir, user_name)
         loguru.logger.info("Installing {} into {}", requirements_path, packages_dir)
-        _runUv(command, user_name, cache_dir)
+        # The folder of the requirements, so a path like ./helpers means the same
+        # as for pip run next to the file
+        _runUv(command, user_name, cache_dir, requirements_path.parent)
     finally:
         # Also after a failed install, so the tool cannot change its packages
         shutil.rmtree(cache_dir)

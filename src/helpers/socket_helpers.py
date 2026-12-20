@@ -70,7 +70,8 @@ def closeUnixSocket(
     socket_path: pathlib.Path, server_socket: socket.socket | None
 ) -> None:
     """
-    Close a socket created by ``createUnixSocket`` and remove its file.
+    Close a socket created by ``createUnixSocket`` and remove its file. A second
+    call does nothing.
 
     :param socket_path: Path of the socket file.
     :type socket_path: pathlib.Path
@@ -82,7 +83,11 @@ def closeUnixSocket(
 
     if server_socket is not None:
         server_socket.close()
-    socket_path.unlink(missing_ok=True)
+    try:
+        socket_path.unlink()
+    except FileNotFoundError:
+        # Closed already, e.g. by the thread of a start that was interrupted
+        return
     loguru.logger.info("Closed {}", socket_path)
 
 

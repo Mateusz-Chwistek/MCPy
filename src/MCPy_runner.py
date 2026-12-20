@@ -79,6 +79,93 @@ def startTool(tool_meta: ToolMeta) -> None:
     )
 
 
+def startTools(
+    pending_tools_meta: list[ToolMeta], reload_packages: bool
+) -> list[ToolMeta]:
+    """
+    Install the dependencies of tools and start them, several at a time.
+
+    A tool that fails is skipped. An exception such as ``KeyboardInterrupt`` ends the
+    wait at once, and the running installs and starts go on in their threads.
+
+    :param pending_tools_meta: The tools, with their users created and code copied.
+    :type pending_tools_meta: list[ToolMeta]
+
+    :param reload_packages: Delete the packages of every tool first.
+    :type reload_packages: bool
+
+    :return: The tools that are running.
+    :rtype: list[ToolMeta]
+    """
+
+    started_tools_meta: list[ToolMeta] = []
+    install_executor: concurrent.futures.ThreadPoolExecutor = (
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=DEPENDENCIES_MAX_PARALLEL_INSTALLS
+        )
+    )
+    tool_executor: concurrent.futures.ThreadPoolExecutor = (
+        concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count())
+    )
+    try:
+        install_futures: dict[concurrent.futures.Future[None], ToolMeta] = {}
+        tool_meta: ToolMeta
+        for tool_meta in pending_tools_meta:
+            requirements_path: pathlib.Path | None = None
+            if tool_meta.tool.tool_requirements_path is not None:
+                # The copy, because the tool user cannot read the original
+                requirements_path = tool_meta.code_dir / TOOLS_REQUIREMENTS_FILE
+            install_future: concurrent.futures.Future[None] = install_executor.submit(
+                installToolDependencies,
+                tool_meta.user_name,
+                tool_meta.packages_dir,
+                requirements_path,
+                reload_packages,
+            )
+            install_futures[install_future] = tool_meta
+        start_futures: dict[concurrent.futures.Future[None], ToolMeta] = {}
+
+        # In the order the installs finish, not the order they were started
+        for install_future in concurrent.futures.as_completed(install_futures):
+            tool_meta = install_futures[install_future]
+            try:
+                install_future.result()
+            except (
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+                OSError,
+                LookupError,
+            ):
+                # The failed command and its output are already logged
+                loguru.logger.error(
+                    "Skipping tool {!r}: installing its dependencies failed",
+                    tool_meta.tool.name,
+                )
+                continue
+
+            # Non-blocking: the loop moves on to the next finished install right away
+            start_futures[tool_executor.submit(startTool, tool_meta)] = tool_meta
+
+        start_future: concurrent.futures.Future[None]
+        for start_future, tool_meta in start_futures.items():
+            try:
+                start_future.result()
+            except (OSError, LookupError, RuntimeError) as error:
+                loguru.logger.error(
+                    "Skipping tool {!r}: starting it failed: {}",
+                    tool_meta.tool.name,
+                    error,
+                )
+                continue
+            started_tools_meta.append(tool_meta)
+    finally:
+        # No wait, so a stop of the runner is not held up by a slow install
+        install_executor.shutdown(wait=False, cancel_futures=True)
+        tool_executor.shutdown(wait=False, cancel_futures=True)
+
+    return started_tools_meta
+
+
 @loguru.logger.catch(
     level="CRITICAL",
     message="Unhandled exception, shutting down",
@@ -138,7 +225,7 @@ def main() -> None:
             return
         is_stopping = True
         exit_code = 1
-        # The main thread waits in signal.pause(), so the kernel gives it the signal
+        # The kernel gives the signal to the main thread and wakes it
         os.kill(os.getpid(), signal.SIGTERM)
 
     # Before the first thread starts. Without one of its threads the runner would
@@ -239,8 +326,6 @@ def main() -> None:
         loguru.logger.critical("Cannot check the tool registry: {}", error)
         sys.exit(1)
 
-    # Started tools by name. A given-up tool stays here with is_available False
-    tools_meta: dict[str, ToolMeta] = {}
     # Tools with a user, still waiting for their dependencies
     pending_tools_meta: list[ToolMeta] = []
 
@@ -289,79 +374,32 @@ def main() -> None:
             )
         )
 
-    with (
-        concurrent.futures.ThreadPoolExecutor(
-            max_workers=DEPENDENCIES_MAX_PARALLEL_INSTALLS
-        ) as install_executor,
-        concurrent.futures.ThreadPoolExecutor(
-            max_workers=os.cpu_count()
-        ) as tool_executor,
-    ):
-        install_futures: dict[concurrent.futures.Future[None], ToolMeta] = {}
-        tool_meta: ToolMeta
-        for tool_meta in pending_tools_meta:
-            requirements_path: pathlib.Path | None = None
-            if tool_meta.tool.tool_requirements_path is not None:
-                # The copy, because the tool user cannot read the original
-                requirements_path = tool_meta.code_dir / TOOLS_REQUIREMENTS_FILE
-            install_future: concurrent.futures.Future[None] = install_executor.submit(
-                installToolDependencies,
-                tool_meta.user_name,
-                tool_meta.packages_dir,
-                requirements_path,
-                reload_packages,
-            )
-            install_futures[install_future] = tool_meta
-        start_futures: dict[concurrent.futures.Future[None], ToolMeta] = {}
-
-        # In the order the installs finish, not the order they were started
-        for install_future in concurrent.futures.as_completed(install_futures):
-            tool_meta = install_futures[install_future]
-            try:
-                install_future.result()
-            except (
-                subprocess.CalledProcessError,
-                subprocess.TimeoutExpired,
-                OSError,
-                LookupError,
-            ):
-                # The failed command and its output are already logged
-                loguru.logger.error(
-                    "Skipping tool {!r}: installing its dependencies failed",
-                    tool_meta.tool.name,
-                )
-                continue
-
-            # Non-blocking: the loop moves on to the next finished install right away
-            start_futures[tool_executor.submit(startTool, tool_meta)] = tool_meta
-
-    # Leaving the with block has waited for all futures
-    start_future: concurrent.futures.Future[None]
-    for start_future, tool_meta in start_futures.items():
-        try:
-            start_future.result()
-        except (OSError, LookupError, RuntimeError) as error:
-            loguru.logger.error(
-                "Skipping tool {!r}: starting it failed: {}", tool_meta.tool.name, error
-            )
-            continue
-        tools_meta[tool_meta.tool.name] = tool_meta
-
-    loguru.logger.info("{} of {} tool(s) running", len(tools_meta), len(tools))
-
-    proxy_manager: ProxyManager = ProxyManager(
-        list(tools_meta.values()),
-        proxy_listen_sockets,
-        settings["MCP_AUTH_TOKEN"],
-        settings["MCP_ALLOWED_HOSTS"],
-        shutDown,
-    )
-    for tool_meta in tools_meta.values():
-        tool_meta.on_change = proxy_manager.pushToolList
-
-    # SIGTERM of docker stop now stops the runner like Ctrl+C
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # Those stopped at the end, after an interrupted start every tool
+    stopped_tools_meta: list[ToolMeta] = pending_tools_meta
+    proxy_manager: ProxyManager | None = None
     try:
+        # SIGTERM of docker stop now stops the runner like Ctrl+C
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+
+        started_tools_meta: list[ToolMeta] = startTools(
+            pending_tools_meta, reload_packages
+        )
+        stopped_tools_meta = started_tools_meta
+        loguru.logger.info(
+            "{} of {} tool(s) running", len(started_tools_meta), len(tools)
+        )
+
+        proxy_manager = ProxyManager(
+            started_tools_meta,
+            proxy_listen_sockets,
+            settings["MCP_AUTH_TOKEN"],
+            settings["MCP_ALLOWED_HOSTS"],
+            shutDown,
+        )
+        tool_meta: ToolMeta
+        for tool_meta in started_tools_meta:
+            tool_meta.on_change = proxy_manager.pushToolList
+
         try:
             proxy_manager.start()
         except (OSError, LookupError, RuntimeError) as error:
@@ -372,20 +410,27 @@ def main() -> None:
                 signal.pause()
     except KeyboardInterrupt:
         pass
+    except Exception:  # noqa: BLE001
+        loguru.logger.opt(exception=True).critical("Unhandled exception, shutting down")
+        exit_code = 1
 
     is_stopping = True
-    loguru.logger.info("Stopping the proxy and {} tool(s)", len(tools_meta))
-    proxy_manager.stop()
+    loguru.logger.info("Stopping MCPy with {} tool(s)", len(stopped_tools_meta))
+    if proxy_manager is not None:
+        proxy_manager.stop()
     proxy_listen_socket: socket.socket
     for proxy_listen_socket in proxy_listen_sockets:
         proxy_listen_socket.close()
-    stopToolProcesses(list(tools_meta.values()))
-    for tool_meta in tools_meta.values():
-        closeUnixSocket(getSocketPath(tool_meta.user_name), tool_meta.listen_socket)
+    stopToolProcesses(stopped_tools_meta)
+    for tool_meta in stopped_tools_meta:
+        # A tool still waiting for its dependencies has no socket yet
+        if tool_meta.process is not None:
+            closeUnixSocket(getSocketPath(tool_meta.user_name), tool_meta.listen_socket)
 
     loguru.logger.info("MCPy stopped")
-    if exit_code != 0:
-        sys.exit(exit_code)
+    # sys.exit would wait for the installs an interrupted start left running, they
+    # end with the container
+    os._exit(exit_code)
 
 
 if __name__ == "__main__":

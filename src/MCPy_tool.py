@@ -5,10 +5,12 @@ import importlib.machinery
 import importlib.util
 import inspect
 import logging
+import os
 import pathlib
 import site
 import sys
 import threading
+import time
 import types
 import typing
 
@@ -92,6 +94,8 @@ def watchService(
     """
     Run the service of the tool and stop the whole tool when it ends.
 
+    Running calls get ``WRAPPER_STOP_TIMEOUT`` to finish.
+
     :param run_service: The ``runService`` function of the tool.
     :type run_service: Callable[[], Any]
 
@@ -110,6 +114,14 @@ def watchService(
 
     service_stopped.set()
     server.should_exit = True
+    # The server waits for running calls without a limit, and the thread of a call
+    # cannot be stopped. This thread ends with the process when that is faster
+    time.sleep(constants.WRAPPER_STOP_TIMEOUT)
+    logger.error(
+        "Calls still run %s s after the service ended, stopping them",
+        constants.WRAPPER_STOP_TIMEOUT,
+    )
+    os._exit(1)
 
 
 class UnavailableMiddleware(fastmcp.server.middleware.Middleware):

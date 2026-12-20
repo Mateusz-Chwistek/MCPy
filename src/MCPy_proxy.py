@@ -884,6 +884,8 @@ async def serve(
     """
     Connect to the runner, register its tools and serve them to clients.
 
+    The process ends at once with code 1 when the connection to the runner is lost.
+
     :param listen_sockets: TCP sockets created by the runner.
     :type listen_sockets: list[socket.socket]
 
@@ -894,7 +896,7 @@ async def serve(
         loopback ones and the address of the proxy.
     :type allowed_hosts: list[str]
 
-    :return: Exit code, 1 when the connection to the runner is lost.
+    :return: Exit code, 1 when the proxy cannot get its tools from the runner.
     :rtype: int
     """
 
@@ -962,9 +964,9 @@ async def serve(
         logger.error("Broken message from the runner", exc_info=error)
     else:
         logger.error("Lost the connection to the runner")
-    server.should_exit = True
-    await serve_task
-    return 1
+    # A soft stop would wait for running calls without a limit, while no tool can be
+    # killed for its timeout
+    os._exit(1)
 
 
 def main() -> None:

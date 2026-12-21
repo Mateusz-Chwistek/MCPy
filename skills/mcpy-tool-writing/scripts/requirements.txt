@@ -1,0 +1,9 @@
+# Packages of the MCPy server, at the versions of its lock file. Tools import them
+# without listing them, so the checker needs them to import a tool like the server
+fastmcp==4.2.10
+httpx2==2.18.1
+jsonschema==4.26.0
+loguru==0.8.0
+mcp==2.4.0
+pydantic==2.14.4
+uvicorn==0.58.0

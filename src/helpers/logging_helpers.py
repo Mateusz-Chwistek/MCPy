@@ -21,7 +21,8 @@ def setupLogger(verbose_level: str) -> None:
     Set up loguru with a console sink and a rotating file sink in ``LOG_DIR``.
 
     :param verbose_level: Value of ``MCP_VERBOSE_LEVEL``, a key of
-        ``LOG_VERBOSE_LEVELS`` in any letter case. ``NONE`` leaves the console without logs.
+        ``LOG_VERBOSE_LEVELS`` in any letter case. ``NONE`` leaves the
+        console without logs.
     :type verbose_level: str
     """
 
@@ -48,9 +49,6 @@ def _removeOldLogs(log_directory: pathlib.Path) -> None:
     """
     Keep only the newest ``LOG_KEEP_LAST_LOGS`` log files, the one just opened
     included.
-
-    loguru removes old files only when a file reaches ``LOG_ROTATION_SIZE``, so
-    without this every start on a new day would add a file that is never removed.
 
     :param log_directory: Folder of the log files.
     :type log_directory: pathlib.Path

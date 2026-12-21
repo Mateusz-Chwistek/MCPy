@@ -26,18 +26,16 @@ from .constants import (
     PROXY_STATE_UNAVAILABLE,
     PROXY_USER,
     SOCKETS_GROUP,
-    WRAPPER_MAX_RESTARTS,
-    WRAPPER_STABLE_TIME,
     WRAPPER_STOP_TIMEOUT,
 )
 from .process_helpers import (
     abortStart,
     buildWrapperCommand,
     killToolProcess,
+    restartProcess,
     signalProcessGroup,
     spawnWrapperProcess,
     waitForExit,
-    waitForRestart,
     waitUntilReady,
 )
 from .restart_helpers import RestartCounter
@@ -475,29 +473,24 @@ class ProxyManager:
         if not (was_ready or is_restart) or self._stopping.is_set():
             return
 
-        if not self._restart_counter.countRestart():
-            loguru.logger.critical(
-                "Proxy ended {} times in a row, each within {} s of being ready, "
-                "shutting down",
-                WRAPPER_MAX_RESTARTS + 1,
-                WRAPPER_STABLE_TIME,
-            )
-            self._on_give_up()
-            return
-
-        loguru.logger.info(
-            "Restarting the proxy ({} of {} in a row)",
-            self._restart_counter.count,
-            WRAPPER_MAX_RESTARTS,
+        new_process: subprocess.Popen[bytes] | None = restartProcess(
+            "Proxy",
+            self._restart_counter,
+            lambda: self._spawnProcess(is_restart=True),
+            ProxyStoppingError,
+            self._giveUp,
+            self._stopping,
         )
-        try:
-            new_process, new_ready = self._spawnProcess(is_restart=True)
-        except ProxyStoppingError:
-            return
-        except OSError as error:
-            loguru.logger.critical("Proxy cannot be started: {}", error)
-            self._on_give_up()
-            return
-
-        if waitForRestart("Proxy", new_process, new_ready, self._stopping):
+        if new_process is not None:
             self._restart_counter.markReady()
+
+    def _giveUp(self, reason: str) -> None:
+        """
+        Stop the runner, because the server is useless without the proxy.
+
+        :param reason: Why the proxy is given up, e.g. ``cannot be started: ...``.
+        :type reason: str
+        """
+
+        loguru.logger.critical("Proxy {}, shutting down", reason)
+        self._on_give_up()

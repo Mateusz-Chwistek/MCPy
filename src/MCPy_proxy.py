@@ -354,11 +354,9 @@ class _ResponseTooLargeError(Exception):
 
 class _ResponseLimit:
     """
-    Count of the bytes a tool sends during one call.
-
-    Notes:
-        Going over the limit expires ``scope``, which must surround the call. So the
-        call ends even when the client library would keep waiting for a response.
+    Count of the bytes a tool sends during one call. Going over
+    ``PROXY_MAX_TOOL_RESPONSE_LENGTH`` expires ``scope``, which surrounds the
+    call, so the call ends at once.
     """
 
     def __init__(self) -> None:
@@ -517,12 +515,8 @@ class _QueueFullError(Exception):
 
 class CallQueues:
     """
-    One call at a time for every pair of a client and a tool.
-
-    Notes:
-        A client is the token it sends, or all clients together when the proxy
-        has no token. Other calls of the same pair wait in the order they came,
-        at most ``PROXY_MAX_QUEUED_CALLS`` of them.
+    Queues that let one call at a time run for every pair of a client and a
+    tool. Other calls of the pair wait in the order they came.
     """
 
     def __init__(self) -> None:
@@ -901,7 +895,8 @@ async def serve(
     """
     Connect to the runner, register its tools and serve them to clients.
 
-    The process ends at once with code 1 when the connection to the runner is lost.
+    The process ends at once with code 1 when the connection to the runner is
+    lost.
 
     :param listen_sockets: TCP sockets created by the runner.
     :type listen_sockets: list[socket.socket]

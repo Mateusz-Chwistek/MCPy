@@ -92,9 +92,9 @@ def watchService(
     service_stopped: threading.Event,
 ) -> None:
     """
-    Run the service of the tool and stop the whole tool when it ends.
-
-    Running calls get ``WRAPPER_STOP_TIMEOUT`` to finish.
+    Run the service of the tool and stop the whole tool when it ends. Running
+    calls get ``WRAPPER_STOP_TIMEOUT`` to finish, then the process exits with
+    code 1.
 
     :param run_service: The ``runService`` function of the tool.
     :type run_service: Callable[[], Any]
@@ -338,8 +338,8 @@ def loadTool(
 
 def main() -> None:
     """
-    Import the tool, start its service and serve ``runTool`` over MCP on the socket
-    of the runner.
+    Import the tool, start its service and serve ``runTool`` over MCP on the
+    socket of the runner.
 
     Exits with code 1 when the tool cannot be loaded or its service ends.
     """

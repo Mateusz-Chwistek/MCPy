@@ -118,9 +118,6 @@ def _hasIpv6Address() -> bool:
     """
     Tell whether the container has any IPv6 address, ``::1`` included.
 
-    A tool could reach the services of other tools over any of them, so only a
-    container without IPv6 at all can do without ``ip6tables``.
-
     :return: False when IPv6 is off in the kernel.
     :rtype: bool
     """
@@ -307,12 +304,9 @@ def isolateToolNetwork() -> None:
 
 def warnAboutAbstractSockets() -> None:
     """
-    Log a warning when the kernel cannot stop tools from connecting to each
-    other through abstract unix sockets.
-
-    Landlock scopes them from ABI ``LANDLOCK_SCOPE_MIN_ABI`` on (Linux 6.12).
-    Nothing is logged when Landlock is missing, the tools report that when
-    they start.
+    Log a warning when the Landlock of the kernel is older than ABI
+    ``LANDLOCK_SCOPE_MIN_ABI``, so tools can connect to each other through
+    abstract unix sockets.
     """
 
     libc: ctypes.CDLL = ctypes.CDLL(None, use_errno=True)
@@ -337,9 +331,8 @@ def dropNetworkAdmin() -> None:
     Take ``NET_ADMIN`` and ``SETPCAP`` away from this process and from every
     program it starts later.
 
-    ``SETPCAP`` is needed to change the bounding set, so it goes last. Call it
-    once the ``iptables`` rules are set, from the only thread of the process,
-    because capabilities belong to a thread.
+    Call it once the ``iptables`` rules are set, from the only thread of the
+    process.
 
     :raises OSError: When the container lacks ``SETPCAP`` or the kernel
         refuses to change the capabilities.

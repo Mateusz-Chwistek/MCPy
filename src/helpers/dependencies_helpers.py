@@ -212,8 +212,6 @@ def _runUv(
     """
     Run a ``uv`` command as a tool user, then kill every process of that user.
 
-    The output is logged only when the command fails.
-
     :param command: The ``uv`` command as an argument list.
     :type command: list[str]
 

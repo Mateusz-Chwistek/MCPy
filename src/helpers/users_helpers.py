@@ -205,8 +205,7 @@ def createDataDir(path: pathlib.Path, user_name: str, mode: int) -> None:
     Create the data folder of a tool if missing, owned by ``root`` with the
     group of the tool, and set its mode.
 
-    The tool does not own the folder, so it cannot change its mode. Files
-    already inside keep their owner and mode.
+    Files already inside keep their owner and mode.
 
     :param path: Folder to create.
     :type path: pathlib.Path

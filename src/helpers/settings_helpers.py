@@ -61,7 +61,7 @@ def _isAuthTokenList(value: list[str]) -> bool:
 
     :return: True when the list is empty or every token has at least
         ``SETTINGS_MIN_TOKEN_LENGTH`` characters, no whitespace and appears
-        once. Two equal tokens would be one client.
+        once.
     :rtype: bool
     """
 
@@ -81,7 +81,7 @@ def _isHostList(value: list[str]) -> bool:
     :type value: list[str]
 
     :return: True when no entry contains whitespace or ``/`` and no entry
-        is a bare ``*``, which would let every ``Host`` through.
+        is a bare ``*``.
     :rtype: bool
     """
 
@@ -247,8 +247,7 @@ def logSettings(settings: dict[str, typing.Any]) -> None:
     """
     Log the values of all settings and every unknown ``MCP_*`` variable.
 
-    Called after ``setupLogger``, so the lines reach the log file and follow
-    ``MCP_VERBOSE_LEVEL``.
+    Call it after ``setupLogger``, so the lines reach the log file.
 
     :param settings: The settings returned by ``loadSettings``.
     :type settings: dict[str, Any]

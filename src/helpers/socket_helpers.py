@@ -27,8 +27,6 @@ def removeOldSockets() -> None:
     Remove the socket files left by the previous start, also of tools that are
     gone.
 
-    ``SOCKETS_DIR`` lies in the container layer, so it outlives a restart.
-
     :raises OSError: When a file cannot be removed.
     """
 
@@ -43,7 +41,8 @@ def createUnixSocket(socket_path: pathlib.Path) -> socket.socket:
     Create a listening unix socket owned by ``root`` and ``SOCKETS_GROUP``,
     which only the group and root can connect to.
 
-    A stale socket file left by a previous run is replaced.
+    A socket file left by the previous start must be gone already, see
+    ``removeOldSockets``.
 
     :param socket_path: Path of the socket file.
     :type socket_path: pathlib.Path
@@ -57,10 +56,6 @@ def createUnixSocket(socket_path: pathlib.Path) -> socket.socket:
     """
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # bind() fails with "Address already in use" while a stale socket file exists
-    if socket_path.is_socket():
-        socket_path.unlink()
 
     server_socket: socket.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:

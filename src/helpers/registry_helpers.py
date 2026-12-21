@@ -17,6 +17,11 @@ from .constants import (
     USERS_REGISTRY_FILE,
 )
 
+#################### Registry ####################
+
+# File mapping tool name -> RegistryEntry
+_REGISTRY_PATH: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
+
 #################### User folders ####################
 
 # Name of a folder that belongs to a tool user, e.g. mcpy_100001
@@ -80,22 +85,24 @@ def _loadRegistry() -> dict[str, RegistryEntry]:
         is not valid or gives one UID to several tools.
     """
 
-    registry_path: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
-    if not registry_path.is_file():
+    if not _REGISTRY_PATH.is_file():
         return {}
 
     try:
         # utf-8-sig also reads a file that starts with a BOM, e.g. after a manual fix
-        registry: typing.Any = json.loads(registry_path.read_text(encoding="utf-8-sig"))
+        registry: typing.Any = json.loads(
+            _REGISTRY_PATH.read_text(encoding="utf-8-sig")
+        )
     except json.JSONDecodeError as error:
-        loguru.logger.error("Registry {} is not valid JSON: {}", registry_path, error)
-        raise
+        # The error of json names the line, but not the file
+        raise ValueError(
+            f"Registry {_REGISTRY_PATH} is not valid JSON: {error}"
+        ) from error
 
     if not isinstance(registry, dict):
-        loguru.logger.error("Registry {} must map tool names to entries", registry_path)
         # ValueError like every other broken registry, which is what callers catch
         raise ValueError(  # noqa: TRY004
-            f"Registry {registry_path} must map tool names to entries"
+            f"Registry {_REGISTRY_PATH} must map tool names to entries"
         )
 
     entries: dict[str, RegistryEntry] = {}
@@ -104,12 +111,10 @@ def _loadRegistry() -> dict[str, RegistryEntry]:
     for tool_name, value in registry.items():
         entry: RegistryEntry | None = _toEntry(value)
         if entry is None:
-            message: str = (
-                f"Registry {registry_path} has an invalid entry for tool "
+            raise ValueError(
+                f"Registry {_REGISTRY_PATH} has an invalid entry for tool "
                 f"{tool_name!r}, expected a UID and a code hash"
             )
-            loguru.logger.error("{}", message)
-            raise ValueError(message)
         entries[tool_name] = entry
 
     # Tools with one UID would share their user, folders and socket
@@ -122,13 +127,11 @@ def _loadRegistry() -> dict[str, RegistryEntry]:
         if len(names) > 1
     ]
     if shared:
-        message = (
-            f"Registry {registry_path} gives one UID to several tools: "
+        raise ValueError(
+            f"Registry {_REGISTRY_PATH} gives one UID to several tools: "
             f"{'; '.join(shared)}. Fix the file by hand, no UID may belong to "
             "two tools"
         )
-        loguru.logger.error("{}", message)
-        raise ValueError(message)
 
     return entries
 
@@ -143,15 +146,14 @@ def _saveRegistry(registry: dict[str, RegistryEntry]) -> None:
     :raises OSError: When the file cannot be written.
     """
 
-    registry_path: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
-    registry_path.parent.mkdir(parents=True, exist_ok=True)
+    _REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     # NamedTemporaryFile creates the file with mode 600, readable by root only
     with tempfile.NamedTemporaryFile(
         "w",
         encoding="utf-8",
-        dir=registry_path.parent,
-        prefix=f".{registry_path.name}.",
+        dir=_REGISTRY_PATH.parent,
+        prefix=f".{_REGISTRY_PATH.name}.",
         delete=False,
     ) as temporary_file:
         try:
@@ -163,53 +165,32 @@ def _saveRegistry(registry: dict[str, RegistryEntry]) -> None:
             raise
 
     try:
-        os.replace(temporary_file.name, registry_path)
+        os.replace(temporary_file.name, _REGISTRY_PATH)
     except BaseException:
         os.unlink(temporary_file.name)
         raise
 
     # The rename lives in the folder, which is flushed on its own. A lost entry would
     # make checkRegistry start a new registry for every tool
-    folder_fd: int = os.open(registry_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    folder_fd: int = os.open(_REGISTRY_PATH.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(folder_fd)
     finally:
         os.close(folder_fd)
 
 
-def _findMaxRegistryUid() -> int:
+def _findMaxRegistryUid(registry: dict[str, RegistryEntry]) -> int:
     """
-    Return the highest UID in the registry.
+    Return the highest UID in a registry.
 
-    :return: The highest UID, or ``USERS_MIN_UID`` when the registry is
-        empty or missing.
+    :param registry: Tool names mapped to their entries.
+    :type registry: dict[str, RegistryEntry]
+
+    :return: The highest UID, or ``USERS_MIN_UID`` when the registry is empty.
     :rtype: int
-
-    :raises OSError: When the registry cannot be read.
-    :raises ValueError: When the registry is broken.
     """
 
-    return max(
-        (entry["uid"] for entry in _loadRegistry().values()), default=USERS_MIN_UID
-    )
-
-
-def findToolUid(tool_name: str) -> int | None:
-    """
-    Look up the UID assigned to a tool.
-
-    :param tool_name: Name of the tool (its folder name).
-    :type tool_name: str
-
-    :return: The UID of the tool, or ``None`` when it has none yet.
-    :rtype: int | None
-
-    :raises OSError: When the registry cannot be read.
-    :raises ValueError: When the registry is broken.
-    """
-
-    entry: RegistryEntry | None = _loadRegistry().get(tool_name)
-    return None if entry is None else entry["uid"]
+    return max((entry["uid"] for entry in registry.values()), default=USERS_MIN_UID)
 
 
 def addToolUid(tool_name: str, uid: int) -> None:
@@ -252,9 +233,6 @@ def updateCodeHash(tool_name: str, code_hash: str) -> None:
     """
     Save the hash of the code of a tool, with a warning when it changed since
     the last start.
-
-    The tool keeps its UID and data either way. The warning is logged once per
-    change, because the new hash replaces the old one.
 
     :param tool_name: Name of the tool, already in the registry.
     :type tool_name: str
@@ -329,9 +307,9 @@ def _findMaxDirUid() -> int | None:
 
 def checkRegistry() -> None:
     """
-    Start a new registry when it no longer matches the folders of the tools.
-
-    Data folders are kept.
+    Start a new registry when it has lost entries, so it no longer matches the
+    folders of the tools. Packages and ``uv`` caches are deleted, data folders
+    are kept.
 
     :raises OSError: When a folder cannot be listed or deleted, or the
         registry cannot be read or written.
@@ -342,22 +320,21 @@ def checkRegistry() -> None:
     if max_dir_uid is None:
         return
 
-    registry_path: pathlib.Path = pathlib.Path(USERS_REGISTRY_FILE)
-    if not registry_path.is_file():
+    if not _REGISTRY_PATH.is_file():
         loguru.logger.warning(
-            "Registry {} is missing, but tool folders exist", registry_path
+            "Registry {} is missing, but tool folders exist", _REGISTRY_PATH
         )
     else:
         registry: dict[str, RegistryEntry] = _loadRegistry()
         # Nothing to start over, the folders are left over from an earlier reset
         if not registry:
             return
-        max_registry_uid: int = max(entry["uid"] for entry in registry.values())
+        max_registry_uid: int = _findMaxRegistryUid(registry)
         if max_dir_uid <= max_registry_uid:
             return
         loguru.logger.warning(
             "Registry {} ends at UID {}, but tool folders go up to UID {}",
-            registry_path,
+            _REGISTRY_PATH,
             max_registry_uid,
             max_dir_uid,
         )
@@ -378,20 +355,27 @@ def checkRegistry() -> None:
     _saveRegistry({})
 
 
-def getMaxToolUid() -> int:
+def pickToolUid(tool_name: str) -> tuple[int, bool]:
     """
-    Return the highest UID in use, in the registry or by tool folders.
+    Return the UID of a tool, or the next free one when it has none yet.
 
-    :return: The highest UID in use, or ``USERS_MIN_UID`` when there is
-        none.
-    :rtype: int
+    :param tool_name: Name of the tool (its folder name).
+    :type tool_name: str
+
+    :return: The UID and True when the tool is new and still has to be registered.
+    :rtype: tuple[int, bool]
 
     :raises OSError: When the registry or a folder cannot be read.
     :raises ValueError: When the registry is broken.
     """
 
-    max_registry_uid: int = _findMaxRegistryUid()
+    registry: dict[str, RegistryEntry] = _loadRegistry()
+    entry: RegistryEntry | None = registry.get(tool_name)
+    if entry is not None:
+        return entry["uid"], False
+
+    max_uid: int = _findMaxRegistryUid(registry)
     max_dir_uid: int | None = _findMaxDirUid()
-    if max_dir_uid is None:
-        return max_registry_uid
-    return max(max_registry_uid, max_dir_uid)
+    if max_dir_uid is not None:
+        max_uid = max(max_uid, max_dir_uid)
+    return max_uid + 1, True

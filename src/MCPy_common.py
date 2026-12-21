@@ -258,11 +258,9 @@ class MessageHandler(logging.Handler):
 
 class StreamToLogger(io.TextIOBase):
     """
-    Text stream that turns every written line into a log record.
-
-    Notes:
-        Text without a newline is logged once it grows to
-        ``WRAPPER_MAX_LINE_LENGTH`` characters, so it never waits without a limit.
+    Text stream that turns every written line into a log record. It replaces
+    ``sys.stdout`` and ``sys.stderr``, so ``print`` reaches the runner as a
+    log line.
     """
 
     def __init__(self, target_logger: logging.Logger, level: int) -> None:
@@ -466,10 +464,9 @@ def _buildSeccompFilter() -> list[tuple[int, int, int, int]]:
 
 def blockNewProcesses() -> None:
     """
-    Block new processes and programs, changes of CPU cores, System V IPC
-    objects and memory files.
-
-    The filter covers every thread and cannot be removed.
+    Install a ``seccomp`` filter that blocks new processes and programs,
+    changes of CPU cores, System V IPC objects and memory files. The filter
+    covers every thread and cannot be removed.
 
     :raises OSError: When the machine is not x86_64 or the kernel refuses
         the filter.
@@ -515,11 +512,11 @@ def blockNewProcesses() -> None:
 
 def restrictBinding(port: int | None) -> None:
     """
-    Stop the process from ever binding a TCP socket to any port but ``port``,
-    and, from ABI 6 on, from connecting to abstract unix sockets created
-    outside its own Landlock domain.
+    Allow the process to bind TCP sockets only to ``port``, for the rest of
+    its life, with a Landlock ruleset. From ABI 6 on, also stop it from
+    connecting to abstract unix sockets of processes outside its domain.
 
-    Needs a process with one thread.
+    The process must have exactly one thread.
 
     :param port: The only port the process may bind, or ``None`` for no
         port at all.

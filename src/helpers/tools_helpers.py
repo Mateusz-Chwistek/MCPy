@@ -108,12 +108,9 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
 
     :raises OSError: When the file cannot be read.
     :raises json.JSONDecodeError: When the file is not valid JSON.
-    :raises ValueError: When the file is larger than
-        ``TOOLS_MAX_MANIFEST_SIZE`` or nested deeper than
-        ``TOOLS_MAX_MANIFEST_DEPTH``, a key is unknown, a required key is missing,
-        the timeout is not positive, the port is not between ``TOOLS_MIN_PORT`` and
-        65535, a limit is unknown or outside ``TOOLS_LIMIT_RANGES`` or the
-        parameters are not a valid JSON Schema of an object.
+    :raises ValueError: When the file is too large or nested too deep, a key
+        is unknown or missing, a value is outside its allowed range, or
+        ``parameters`` is not a valid JSON Schema of an object.
     :raises TypeError: When the manifest is not a JSON object or a key has
         the wrong type.
     """
@@ -283,9 +280,6 @@ def _rejectSymlink(path: pathlib.Path) -> None:
     """
     Refuse a file of a tool that is a symbolic link.
 
-    The ``runner`` reads these files as ``root``, so a link could make it
-    read a file outside the tool.
-
     :param path: The file, which may be missing.
     :type path: pathlib.Path
 
@@ -314,9 +308,6 @@ def _isHiddenFolder(path: pathlib.Path) -> bool:
 def _rejectOutsideLinks(tool_dir: pathlib.Path) -> None:
     """
     Refuse a tool with a symbolic link that leads out of its folder.
-
-    The tool runs from a copy, where such a link would lead nowhere or to a
-    file the tool user cannot read.
 
     :param tool_dir: Folder of the tool.
     :type tool_dir: pathlib.Path
@@ -355,10 +346,8 @@ def _rejectOutsideLinks(tool_dir: pathlib.Path) -> None:
 def _ignoreInToolCopy(directory: str, names: list[str]) -> set[str]:
     """
     Choose what ``shutil.copytree`` leaves out of the copy of a tool: caches,
-    hidden folders and everything that is not a file, a folder or a symbolic link.
-
-    A device or a pipe would be read by the ``runner`` as ``root`` and could
-    block the copy or fill the disk.
+    hidden folders and everything that is not a file, a folder or a symbolic
+    link.
 
     :param directory: The folder being copied.
     :type directory: str
@@ -481,36 +470,36 @@ def listTools() -> list[Tool]:
             )
             loguru.logger.info("Found tool {!r} (id {})", tool_dir.name, tool_id)
             tool_id += 1
-        except FileNotFoundError as ex:
-            loguru.logger.error("Skipping tool {!r}: {}", tool_dir.name, ex)
-        except json.JSONDecodeError as ex:
+        except FileNotFoundError as error:
+            loguru.logger.error("Skipping tool {!r}: {}", tool_dir.name, error)
+        except json.JSONDecodeError as error:
             loguru.logger.error(
                 "Skipping tool {!r}: {} is not valid JSON: {}",
                 tool_dir.name,
                 TOOLS_MANIFEST_FILE,
-                ex,
+                error,
             )
-        except (ValueError, TypeError) as ex:
+        except (ValueError, TypeError) as error:
             loguru.logger.error(
                 "Skipping tool {!r}: invalid {}: {}",
                 tool_dir.name,
                 TOOLS_MANIFEST_FILE,
-                ex,
+                error,
             )
-        except OSError as ex:
+        except OSError as error:
             loguru.logger.error(
                 "Skipping tool {!r}: cannot read {}: {}",
                 tool_dir.name,
                 TOOLS_MANIFEST_FILE,
-                ex,
+                error,
             )
-        except Exception as ex:  # noqa: BLE001
+        except Exception as error:  # noqa: BLE001
             # One broken tool must not stop the others, whatever its manifest causes
             loguru.logger.error(
                 "Skipping tool {!r}: checking {} failed: {!r}",
                 tool_dir.name,
                 TOOLS_MANIFEST_FILE,
-                ex,
+                error,
             )
 
     loguru.logger.info("Found {} tool(s)", len(tools))
@@ -574,8 +563,6 @@ def removeOldToolCopies() -> None:
     Remove the copies of the tools from the previous start, also of tools that
     are gone from ``TOOLS_DIR``.
 
-    ``TOOLS_CODE_DIR`` lies in the container layer, so it outlives a restart.
-
     :raises OSError: When a copy cannot be removed.
     """
 
@@ -588,8 +575,6 @@ def removeOldToolCopies() -> None:
 def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
     """
     Copy a tool to a folder that its user can read but not change.
-
-    A copy from the previous start is replaced.
 
     :param tool: The tool to copy.
     :type tool: Tool
@@ -644,10 +629,6 @@ def copyToolCode(tool: Tool, user_name: str) -> pathlib.Path:
 def hashToolCode(code_dir: pathlib.Path) -> str:
     """
     Hash the code of a tool: every ``.py`` file and ``requirements.txt``.
-
-    Settings in ``.env`` and the manifest are left out, so changing them does
-    not count as new code. The copy is hashed, so hidden folders and
-    ``__pycache__`` are already gone.
 
     :param code_dir: Folder of the copy, from ``copyToolCode``.
     :type code_dir: pathlib.Path

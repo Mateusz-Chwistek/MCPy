@@ -34,6 +34,7 @@ from .constants import (
     WRAPPER_STABLE_TIME,
     WRAPPER_STOP_TIMEOUT,
 )
+from .restart_helpers import RestartCounter
 from .tools_meta import ToolMeta
 from .users_helpers import createDataDir
 
@@ -120,11 +121,8 @@ def _unescapeMessage(text: str) -> str:
 
 def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None:
     """
-    Log one output line of a tool with the logger of the runner.
-
-    A line that is not a log record is logged as INFO. A record with a level
-    other than the five of Python is logged as WARNING, with its level in the
-    message.
+    Log one output line of a tool with the logger of the runner, with the level
+    and origin of the tool when the line is a log record.
 
     :param tool_name: Name of the tool that wrote the line.
     :type tool_name: str
@@ -494,35 +492,79 @@ def waitForExit(
     return was_ready
 
 
-def waitForRestart(
+def restartProcess(
     label: str,
-    process: subprocess.Popen[bytes],
-    ready: threading.Event,
+    restart_counter: RestartCounter,
+    spawn: collections.abc.Callable[
+        [], tuple[subprocess.Popen[bytes], threading.Event]
+    ],
+    stopping_error: type[Exception],
+    give_up: collections.abc.Callable[[str], None],
     stopping: threading.Event,
-) -> bool:
+    is_counted: bool = True,
+) -> subprocess.Popen[bytes] | None:
     """
-    Wait until a restarted process is ready, and end it when it hangs instead.
+    Start a tool or proxy process again after the previous one ended, or give it up
+    after too many restarts in a row.
 
     :param label: The process in the messages of the runner, e.g.
         ``Tool 'greeting'``.
     :type label: str
 
-    :param process: The restarted process.
-    :type process: subprocess.Popen[bytes]
+    :param restart_counter: Restarts in a row of the process.
+    :type restart_counter: RestartCounter
 
-    :param ready: Event of the process, set when it is ready or has ended.
-    :type ready: threading.Event
+    :param spawn: Starts the new process without waiting for it, returns it and
+        its event, set when it is ready or has ended.
+    :type spawn: Callable[[], tuple[subprocess.Popen[bytes], threading.Event]]
+
+    :param stopping_error: Raised by ``spawn`` when the process is being stopped
+        for good.
+    :type stopping_error: type[Exception]
+
+    :param give_up: Called with the reason when the process is given up.
+    :type give_up: Callable[[str], None]
 
     :param stopping: Set when the process is being stopped for good.
     :type stopping: threading.Event
 
-    :return: True when the process is ready.
-    :rtype: bool
+    :param is_counted: False after a kill for a timeout, which does not count.
+    :type is_counted: bool
+
+    :return: The new process once it is ready, ``None`` when it was given up, is
+        being stopped, ended or was not ready in time.
+    :rtype: subprocess.Popen[bytes] | None
     """
+
+    if not restart_counter.countRestart(is_counted):
+        give_up(
+            f"ended {WRAPPER_MAX_RESTARTS + 1} times in a row, each within "
+            f"{WRAPPER_STABLE_TIME} s of being ready"
+        )
+        return None
+
+    if is_counted:
+        loguru.logger.info(
+            "{} is restarting ({} of {} in a row)",
+            label,
+            restart_counter.count,
+            WRAPPER_MAX_RESTARTS,
+        )
+    else:
+        loguru.logger.info("{} is restarting after a timeout", label)
+
+    try:
+        process, ready = spawn()
+    except stopping_error:
+        return None
+    except (OSError, LookupError) as error:
+        # Without a process there is no watch thread to try again
+        give_up(f"cannot be started: {error}")
+        return None
 
     if waitUntilReady(process, ready):
         loguru.logger.info("{} restarted", label)
-        return True
+        return process
 
     # An ended process is already handled by its own watch thread
     if process.poll() is None and not stopping.is_set():
@@ -530,7 +572,7 @@ def waitForRestart(
             "{} was not ready within {} s", label, WRAPPER_READY_TIMEOUT
         )
         terminateProcesses([process])
-    return False
+    return None
 
 
 def abortStart(
@@ -598,24 +640,22 @@ def _markReady(tool_meta: ToolMeta, process: subprocess.Popen[bytes]) -> None:
     _notifyChange(tool_meta)
 
 
-def _giveUpTool(tool_meta: ToolMeta) -> None:
+def _giveUpTool(tool_meta: ToolMeta, reason: str) -> None:
     """
     Mark a tool as unavailable and serve its socket in unavailable mode, so every
     call returns an error at once.
 
     :param tool_meta: The tool to give up.
     :type tool_meta: ToolMeta
+
+    :param reason: Why the tool is given up, e.g. ``cannot be started: ...``.
+    :type reason: str
     """
 
     tool_name: str = tool_meta.tool.name
     with tool_meta.start_lock:
         tool_meta.is_available = False
-    loguru.logger.error(
-        "Tool {!r} ended {} times in a row, each within {} s of being ready, giving up",
-        tool_name,
-        WRAPPER_MAX_RESTARTS + 1,
-        WRAPPER_STABLE_TIME,
-    )
+    loguru.logger.error("Tool {!r} {}, giving up", tool_name, reason)
     _notifyChange(tool_meta)
 
     try:
@@ -641,47 +681,6 @@ def _giveUpTool(tool_meta: ToolMeta) -> None:
         tool_meta.listen_socket = None
 
 
-def _restartToolProcess(tool_meta: ToolMeta, is_counted: bool = True) -> None:
-    """
-    Restart the process of a tool right away, or give the tool up after too many
-    restarts in a row.
-
-    :param tool_meta: The tool whose process ended.
-    :type tool_meta: ToolMeta
-
-    :param is_counted: False after a kill for a timeout, which does not count.
-    :type is_counted: bool
-    """
-
-    tool_name: str = tool_meta.tool.name
-    if not tool_meta.restart_counter.countRestart(is_counted):
-        _giveUpTool(tool_meta)
-        return
-
-    if is_counted:
-        loguru.logger.info(
-            "Restarting tool {!r} ({} of {} in a row)",
-            tool_name,
-            tool_meta.restart_counter.count,
-            WRAPPER_MAX_RESTARTS,
-        )
-    else:
-        loguru.logger.info("Restarting tool {!r} after a timeout", tool_name)
-
-    try:
-        process, ready = _spawnToolProcess(tool_meta, is_restart=True)
-    except ToolStoppingError:
-        return
-    except (OSError, LookupError) as error:
-        # Without a process there is no watch thread to try again
-        loguru.logger.error("Tool {!r} cannot be started: {}", tool_name, error)
-        _giveUpTool(tool_meta)
-        return
-
-    if waitForRestart(f"Tool {tool_name!r}", process, ready, tool_meta.stopping):
-        _markReady(tool_meta, process)
-
-
 def _watchToolProcess(
     tool_meta: ToolMeta,
     process: subprocess.Popen[bytes],
@@ -690,8 +689,8 @@ def _watchToolProcess(
     is_restart: bool,
 ) -> None:
     """
-    Log the output of a tool process until it ends and restart it when needed.
-    Runs in its own thread for the whole life of the process.
+    Log the output of a tool process until it ends, then start it again. Runs in
+    its own thread for the whole life of the process.
 
     A failed first start and a process in unavailable mode are not restarted.
 
@@ -729,12 +728,20 @@ def _watchToolProcess(
             tool_meta.is_ready = False
     _notifyChange(tool_meta)
 
-    if (
-        (was_ready or is_restart)
-        and not unavailable
-        and not tool_meta.stopping.is_set()
-    ):
-        _restartToolProcess(tool_meta, is_counted=not was_killed)
+    if not (was_ready or is_restart) or unavailable or tool_meta.stopping.is_set():
+        return
+
+    new_process: subprocess.Popen[bytes] | None = restartProcess(
+        f"Tool {tool_name!r}",
+        tool_meta.restart_counter,
+        lambda: _spawnToolProcess(tool_meta, is_restart=True),
+        ToolStoppingError,
+        lambda reason: _giveUpTool(tool_meta, reason),
+        tool_meta.stopping,
+        is_counted=not was_killed,
+    )
+    if new_process is not None:
+        _markReady(tool_meta, new_process)
 
 
 def _pickCpus(tool_meta: ToolMeta) -> list[int]:
@@ -906,10 +913,6 @@ def checkContainerSeccomp() -> None:
     """
     Make sure the container runs under a ``seccomp`` filter of its own runtime.
 
-    The filter of a tool is only the second line of defense. The profile of
-    the runtime denies far more system calls than the short list in
-    ``MCPy_common.py``.
-
     :raises OSError: When ``/proc/self/status`` cannot be read or the process
         runs without a ``seccomp`` filter.
     """
@@ -929,9 +932,6 @@ def checkContainerSeccomp() -> None:
 def checkServerCodeReadOnly() -> None:
     """
     Make sure no user other than root can change the code of the server.
-
-    The runner runs that code as root at its next start, so a folder or file
-    that a tool can write to would hand the tool root.
 
     :raises PermissionError: When a folder or file of the code is writable
         for its group or for other users.
@@ -978,8 +978,8 @@ def killToolProcess(tool_meta: ToolMeta, generation: int) -> bool:
     """
     Kill the process of a tool at the request of the proxy.
 
-    Nothing happens when ``generation`` is not the current process, the process has
-    ended already or the tool is not ready.
+    Nothing happens when ``generation`` is not the current process, the process
+    has ended already or the tool is not ready.
 
     :param tool_meta: The tool to kill.
     :type tool_meta: ToolMeta

@@ -1,3 +1,4 @@
+import collections.abc
 import concurrent.futures
 import os
 import pathlib
@@ -35,8 +36,6 @@ from helpers import (
     createToolUser,
     createUnixSocket,
     dropNetworkAdmin,
-    findToolUid,
-    getMaxToolUid,
     getSocketPath,
     hashToolCode,
     installToolDependencies,
@@ -44,6 +43,7 @@ from helpers import (
     listTools,
     loadSettings,
     logSettings,
+    pickToolUid,
     removeOldSockets,
     removeOldToolCopies,
     setThreadErrorHandler,
@@ -88,10 +88,8 @@ def startTools(
     pending_tools_meta: list[ToolMeta], reload_packages: bool
 ) -> list[ToolMeta]:
     """
-    Install the dependencies of tools and start them, several at a time.
-
-    A tool that fails is skipped. An exception such as ``KeyboardInterrupt`` ends the
-    wait at once, and the running installs and starts go on in their threads.
+    Install the dependencies of tools and start them, several at a time. A tool
+    that fails is skipped.
 
     :param pending_tools_meta: The tools, with their users created and code copied.
     :type pending_tools_meta: list[ToolMeta]
@@ -181,8 +179,8 @@ def main() -> None:
     Start every tool and then the proxy, run until SIGTERM or SIGINT and stop
     them all.
 
-    A tool that fails a step is skipped. A problem that affects every tool stops the
-    runner with exit code 1.
+    A tool that fails a step is skipped. A problem that affects every tool
+    stops the runner with exit code 1.
     """
 
     # The default sink of loguru shows the value of every variable in a traceback,
@@ -274,23 +272,13 @@ def main() -> None:
         loguru.logger.critical("Cannot close a folder shared by all users: {}", error)
         sys.exit(1)
 
-    try:
-        checkContainerSeccomp()
-    except OSError as error:
-        loguru.logger.critical("{}", error)
-        sys.exit(1)
-
-    try:
-        checkServerCodeReadOnly()
-    except OSError as error:
-        loguru.logger.critical("{}", error)
-        sys.exit(1)
-
-    try:
-        checkToolsDirPrivate()
-    except OSError as error:
-        loguru.logger.critical("{}", error)
-        sys.exit(1)
+    check: collections.abc.Callable[[], None]
+    for check in (checkContainerSeccomp, checkServerCodeReadOnly, checkToolsDirPrivate):
+        try:
+            check()
+        except OSError as error:
+            loguru.logger.critical("{}", error)
+            sys.exit(1)
 
     try:
         tools: list[Tool] = listTools()
@@ -346,10 +334,9 @@ def main() -> None:
     for tool in tools:
         # A broken registry would mix up the UIDs, users and data of all tools
         try:
-            tool_uid: int | None = findToolUid(tool.name)
-            is_new_tool: bool = tool_uid is None
-            if tool_uid is None:
-                tool_uid = getMaxToolUid() + 1
+            tool_uid: int
+            is_new_tool: bool
+            tool_uid, is_new_tool = pickToolUid(tool.name)
         except (OSError, ValueError) as error:
             loguru.logger.critical("Cannot read the tool registry: {}", error)
             sys.exit(1)

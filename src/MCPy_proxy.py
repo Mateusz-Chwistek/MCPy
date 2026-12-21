@@ -643,6 +643,9 @@ class ProxyTool(fastmcp.tools.Tool):
             fastmcp.client.transports.StreamableHttpTransport(
                 _TOOL_URL,
                 httpx_client_factory=_createHttpClientFactory(self.socket_path, limit),
+                # The 1 MiB default would break a larger result sent as SSE, which
+                # happens once the tool sends anything before its result
+                max_sse_event_size=constants.PROXY_MAX_TOOL_RESPONSE_LENGTH,
             )
         )
         is_log_reported: bool = False

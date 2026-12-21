@@ -4,7 +4,7 @@ COPY [s]cripts/ /
 
 FROM python:3.14-slim
 
-COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
 # iptables is used to deny tools connections to localhost (other tools)
 RUN apt-get update \

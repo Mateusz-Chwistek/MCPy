@@ -1,9 +1,9 @@
 # Packages the server code imports. requirements.txt is generated from this file and
 # locks the version and the file hashes of everything installed, do not edit it by hand
-fastmcp==4.0.5
+fastmcp==4.2.10
 httpx2
 jsonschema
-loguru==0.7.3
+loguru==0.8.0
 mcp
 pydantic
 uvicorn

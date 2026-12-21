@@ -374,8 +374,8 @@ def main() -> None:
         logger.exception("Cannot restrict the process of tool %r", tool_dir.name)
         sys.exit(1)
 
-    # Only now, because the tool user can change these packages and their
-    # .pth files run right here. Appended, so the packages of the server
+    # Only now, because these packages come from the install of the tool and
+    # their .pth files run right here. Appended, so the packages of the server
     # already on sys.path come first
     if arguments.packages_dir is not None:
         site.addsitedir(arguments.packages_dir)

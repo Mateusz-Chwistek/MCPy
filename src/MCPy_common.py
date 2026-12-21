@@ -72,6 +72,11 @@ _DENIED_SYSCALLS: dict[str, int] = {
     "msgget": 68,
     "memfd_create": 319,
     "memfd_secret": 447,
+    # Allowed by the default profile of Docker on kernels from 4.8, so only this
+    # filter denies them
+    "ptrace": 101,
+    "process_vm_readv": 310,
+    "process_vm_writev": 311,
     # The calls below are denied by the default profile of Docker as well, and
     # stay here in case the profile changes
     "unshare": 272,
@@ -85,9 +90,6 @@ _DENIED_SYSCALLS: dict[str, int] = {
     "request_key": 249,
     "userfaultfd": 323,
     "perf_event_open": 298,
-    "ptrace": 101,
-    "process_vm_readv": 310,
-    "process_vm_writev": 311,
 }
 
 # x86_64 number of clone(), allowed for threads only

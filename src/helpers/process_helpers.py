@@ -528,7 +528,8 @@ def restartProcess(
     :param stopping: Set when the process is being stopped for good.
     :type stopping: threading.Event
 
-    :param is_counted: False after a kill for a timeout, which does not count.
+    :param is_counted: False after a kill at the request of the proxy, which
+        does not count.
     :type is_counted: bool
 
     :return: The new process once it is ready, ``None`` when it was given up, is

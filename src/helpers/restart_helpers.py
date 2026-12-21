@@ -34,7 +34,8 @@ class RestartCounter:
         Count the restart after the current process ended, unless the restarts in a
         row are used up.
 
-        :param is_counted: False after a kill for a timeout, which does not count.
+        :param is_counted: False after a kill at the request of the proxy, which
+            does not count.
         :type is_counted: bool
 
         :return: True when the process may be restarted, False when it has

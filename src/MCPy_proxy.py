@@ -875,7 +875,7 @@ class ProxyTool(fastmcp.tools.Tool):
                 "Tool %r answered in %.2f s%s%s",
                 self.name,
                 time.monotonic() - start_time,
-                ", with an error result" if result.isError else "",
+                ", with an error result" if result.is_error else "",
                 f", after {resend_count} resend(s)" if resend_count else "",
             )
 

@@ -17,9 +17,11 @@ Each tool runs as a **separate process, under its own user**, with its own packa
 7. [Changing the port](#changing-the-port)
 8. [Adding tools](#adding-tools)
 9. [Daily operations](#daily-operations)
-10. [Troubleshooting](#troubleshooting)
-11. [Repository structure](#repository-structure)
-12. [License](#license)
+10. [Managing tool data](#managing-tool-data)
+11. [Updating the server](#updating-the-server)
+12. [Troubleshooting](#troubleshooting)
+13. [Repository structure](#repository-structure)
+14. [License](#license)
 
 ## Features ##
 
@@ -46,6 +48,7 @@ To use a skill, copy its whole folder to the place where your agent looks for sk
 ## Requirements ##
 
 - `Docker` with `Docker Compose` v2.
+- **`x86_64`** processor. On `ARM` (*e.g. `Raspberry Pi` or a `Mac` with an `Apple` chip*) the server does not work.
 - On a `Linux` host with **kernel 6.7 or newer** and `Landlock` enabled - the second command must print `landlock found`:
 
     ```bash
@@ -75,7 +78,7 @@ The commands work the same in a `Linux` shell and in `PowerShell` on `Windows`, 
     cd MCPy
     ```
 
-2. **Copy the example configuration file.**:
+2. **Copy the example configuration file:**
 
     ```bash
     cp config/.env.example config/.env
@@ -318,6 +321,8 @@ Optional:
 
 > ℹ️ **INFO** **Good practice**: when a model writes your tools, give it the **`skills/mcpy-tool-writing/` skill**. It describes how to write a tool and holds `scripts/tool_checker.py`, which checks a tool folder the way the server does. The model runs it on the tool and fixes the reported problems **before** handing the tool to you. The skill works on its own, without the rest of the repository.
 
+> ⚠️ **WARNING** **Check a tool from someone else** before you add it: read its code, `requirements.txt` and `manifest.json`. The packages it installs can run their own code during the install, `requirements.txt` can download them from any server, and the tool sets its own `limits`.
+
 Ready examples are in `tools_example/sleep` (*the simplest tool*) and `tools_example/greeting` (*web panel, dependencies, settings in `.env`, limits*). The full description of the manifest, the limits, and the tool lifecycle is in [docs/MCPy_architecture.md](docs/MCPy_architecture.md).
 
 > ⚠️ **WARNING** There is **no disk space limit** for a tool, so a single tool can fill the volume and, with it, the host's disk. When you run tools you do not fully trust, keep the volume on a **separate filesystem of a fixed size**.
@@ -326,21 +331,98 @@ Ready examples are in `tools_example/sleep` (*the simplest tool*) and `tools_exa
 
 - **Adding or modifying a tool** - `tools/` is mounted into the container, so **no image rebuild is needed**. Just restart the container:
 
-```bash
+    ```bash
     docker compose down
     docker compose up -d
-```
+    ```
 
 - **Changing the server code** (`src/`, `requirements.txt`, `Dockerfile`) or the image setup scripts in `scripts/` - requires an image rebuild:
-    
-```bash
+
+    ```bash
     docker compose up -d --build
-```
+    ```
 
 - **Live log** - `docker compose logs -f mcpy`. The log file is in `/app_store/logs` on the `mcpy-store` volume.
 - **Stopping** - `docker compose down`. The tools' data, their packages, and the log remain on the `mcpy-store` volume.
 
 > ⚠️ **WARNING** `docker compose down -v` **deletes the `mcpy-store` volume** along with all the tools' data.
+
+## Managing tool data ##
+
+### Removing a tool ###
+
+Deleting the folder of a tool from `tools/` and restarting the container removes the tool, but **its data stays** on the volume. A new tool with the same name would get that data. To delete it too:
+
+1. **Delete the folder** of the tool from `tools/` and restart the container:
+
+    ```bash
+    docker compose down
+    docker compose up -d
+    ```
+
+2. **Find the `uid`** of the tool:
+
+    ```bash
+    docker compose exec mcpy cat /app_store/tool_users.json
+    ```
+
+3. **Delete its data and packages**, with that number in place of `<uid>`:
+
+    ```bash
+    docker compose exec mcpy rm -rf /app_store/tool_data/mcpy_<uid> /app_store/tool_packages/mcpy_<uid>
+    ```
+
+> ⚠️ **WARNING** **Do not edit or delete `tool_users.json`**. It connects every tool with its data. The entry of the removed tool can stay there.
+
+### Backup and restore ###
+
+The data of all tools is on the `mcpy-store` volume. To save it to `mcpy-backup.tar.gz` in the current folder:
+
+```bash
+docker compose down
+docker compose run --rm -v "${PWD}:/backup" mcpy tar -czf /backup/mcpy-backup.tar.gz -C /app_store .
+docker compose up -d
+```
+
+Your tools and settings are not on the volume, so **also copy** `tools/`, `config/.env`, `compose.override.yaml` and `scripts/`.
+
+To restore the data, run in the folder with the backup:
+
+```bash
+docker compose down -v
+docker compose run --rm -v "${PWD}:/backup" mcpy tar -xzpf /backup/mcpy-backup.tar.gz -C /app_store
+docker compose up -d
+```
+
+> ⚠️ **WARNING** Restoring **replaces all current data** of the tools, because `down -v` deletes the volume first.
+
+## Updating the server ##
+
+1. **Download the new version:**
+
+    ```bash
+    git pull
+    ```
+
+2. **Compare `config/.env.example` with your `config/.env`** and add the settings that are new.
+
+3. **Rebuild the image and restart the container:**
+
+    ```bash
+    docker compose up -d --build
+    ```
+
+4. **Check the startup log** for tools that did not start:
+
+    ```bash
+    docker compose logs -f mcpy
+    ```
+
+5. **Replace your copies of the [skills](#skills)**, if you use them.
+
+Your tools, `config/.env`, `compose.override.yaml`, `scripts/` and the data of the tools **stay as they are**.
+
+> ⚠️ **WARNING** A new version may bring **other versions of the server packages**. A tool that requires a different version of one of them will no longer install and is skipped. Change the version in its `requirements.txt`, see [Packages shared with the server](docs/MCPy_architecture.md#packages-shared-with-the-server).
 
 ## Troubleshooting ##
 
@@ -372,3 +454,7 @@ Ready examples are in `tools_example/sleep` (*the simplest tool*) and `tools_exa
 - `config/.env.example` - the configuration template.
 - `compose.yaml`, `compose.override.example.yaml`, `Dockerfile` - the `Docker` setup.
 - `docs/` - the architecture documentation.
+
+## License ##
+
+`MCPy` is released under the [MIT License](LICENSE).

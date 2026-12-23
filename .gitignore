@@ -231,3 +231,6 @@ tools/
 
 # Own build scripts of the user, run by the Dockerfile when the folder exists
 /scripts/
+
+# Local Docker settings of the user, copied from compose.override.example.yaml
+/compose.override.yaml

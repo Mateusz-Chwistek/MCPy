@@ -1,6 +1,6 @@
 # MCPy - Code Reference #
 
-**Version:** `0.1.0`
+**Version:** `1.0.0`
 
 For the design of the server as a whole, see [MCPy_architecture.md](MCPy_architecture.md).
 
@@ -40,13 +40,13 @@ Sets up and starts every tool and then the `proxy`, waits until `SIGTERM` or `SI
 
 The startup order matters, several steps are security measures that have to happen **before anything runs as a tool user**:
 
-1. Set the `core dump` limit (`RLIMIT_CORE`). Every process started later inherits it, and the **hard** limit stops tools from raising it again.
+1. Replace the default sink of `loguru` by one that does not show the values of variables in a traceback, so an unexpected error while the settings are read cannot print the token. Put `[runner]/` (`LOG_RUNNER_NAME`) in front of the origin of every record of the `runner`, records of tools and the `proxy` get their own name later. Set the `umask` to `022` (`WRAPPER_UMASK`), so a `--umask` of the container cannot make new folders open for everyone, and set the `core dump` limit (`RLIMIT_CORE`). Every process started later inherits the last two, and the **hard** limit stops tools from raising the core dump limit again.
 2. Load the settings. This happens before `setupLogger`, so configuration errors reach the default console sink of `loguru`.
-3. Set up logging.
+3. Set up logging and the handler of exceptions nobody caught in a thread (`setThreadErrorHandler`).
 4. Create the `TCP` sockets of the `proxy`, so no tool can take the port first and receive the requests of the clients.
 5. Close the folders every user can write to (`TOOLS_LOCKED_RUNTIME_DIRS`). Such a folder would let one tool fill the disk around its own data folder, or plant files another tool picks up.
-6. Check that the original tool folders are private, find the tools and check their ports for conflicts. A tool could otherwise declare the port of the `proxy` or of another tool and take it first.
-7. Add the `iptables` rules. This is done before the package installs, because they already run as tool users.
+6. Check that the container runs under a `seccomp` profile, check that no user other than `root` can change the code of the server, check that the original tool folders are private, find the tools and check their ports for conflicts. A tool could otherwise declare the port of the `proxy` or of another tool and take it first.
+7. Add the `iptables` rules. This is done before the package installs, because they already run as tool users. Then give up `NET_ADMIN`, which nothing needs after this.
 8. Check the `UID` registry.
 9. For every tool: look up or pick its `UID`, create its user and copy its code. A new tool is registered **only after** its user exists, so a failed tool keeps no `UID`.
 10. Install the dependencies and start the tools, both in thread pools.
@@ -55,21 +55,47 @@ The startup order matters, several steps are security measures that have to happ
 **Error handling**
 
 - A tool that fails a step is **skipped** and the others keep going.
-- A problem that affects every tool stops the runner with exit code **1**, e.g. a missing tools directory, a broken registry, a port conflict or missing `NET_ADMIN`. A broken registry would mix up the `UIDs`, users and data of all tools.
+- A problem that affects every tool stops the runner with exit code **1**, e.g. a missing tools directory, a broken registry, a port conflict, missing `NET_ADMIN` or `SETPCAP`, a container without a `seccomp` profile, or server code that other users can change. A broken registry would mix up the `UIDs`, users and data of all tools.
 - A `proxy` that cannot start or ends too often also stops the runner with exit code **1**.
-- Any unhandled exception is logged as `CRITICAL` and ends the process with exit code **1** (*the `loguru.logger.catch` decorator*).
-
-**Parallel start**
-
-Installs run in a pool of `DEPENDENCIES_MAX_PARALLEL_INSTALLS` threads, starts in a pool with one thread per `CPU` core. A tool is submitted for start as soon as its own install finishes, so one slow install does not hold back the others. The requirements are read from the **copy** of the tool, because the tool user cannot read the original.
+- Any unhandled exception of the main thread is logged as `CRITICAL` and ends the process with exit code **1**. From the installs on, the tools are stopped first. Before that nothing runs yet, and the `loguru.logger.catch` decorator is enough.
+- An unhandled exception of any other thread is logged as `CRITICAL` with the thread name and stops the runner with exit code **1** as well. The runner would otherwise keep running with a part of it dead, e.g. a tool nobody restarts. The restart policy in `compose.yaml` then starts the container again.
 
 **Shutdown**
 
-`docker stop` sends `SIGTERM`, which is mapped to `signal.default_int_handler`, so it stops the runner the same way as `Ctrl+C`. The order is: `proxy`, its sockets, the tools, then the tool sockets.
+`docker stop` sends `SIGTERM`, which is mapped to `signal.default_int_handler`, so it stops the runner the same way as `Ctrl+C`. The order is:
 
-The nested function `shutDown` is given to `ProxyManager` for the case when the `proxy` is given up. It sets the exit code to **1** and sends `SIGTERM` to the runner itself. The main thread waits in `signal.pause()`, so the kernel delivers the signal to it, whichever thread called the function.
+1. The `proxy` is killed with `SIGKILL` right away. It has nothing to save, and it could otherwise still ask for a tool to be killed and restarted.
+2. All tools get `SIGTERM` and share one `WRAPPER_STOP_TIMEOUT` to finish their work, then they are killed.
+3. The sockets are closed.
 
-The dictionary `tools_meta` keeps the started tools by name. A given-up tool **stays** in it with `is_available` set to `False`.
+Together this takes a little over `WRAPPER_STOP_TIMEOUT` at most, which is well below the **10 s** after which `docker stop` kills the container. Further `SIGTERM` and `SIGINT` signals are ignored meanwhile, so they cannot interrupt the cleanup. A client with a running call loses its connection and gets no result.
+
+This works from the moment the installs begin, so a start can be interrupted. In that case every tool is stopped, also one that is still starting. All of them share one `WRAPPER_STOP_TIMEOUT` and are then killed. Before the installs no tool runs, and `SIGTERM` ends the runner at once.
+
+The runner ends with `os._exit`. A normal exit of `Python` would wait for the threads of installs that are still running, up to `DEPENDENCIES_INSTALL_TIMEOUT`. An interrupted `uv` is killed together with the container, and the next start runs the install again.
+
+The nested function `shutDown` is called when the `proxy` is given up and when a thread of the runner fails. It sets the exit code to **1** and sends `SIGTERM` to the runner itself. The kernel delivers the signal to the main thread and wakes it, whichever thread called the function. Once the runner is being stopped it does nothing.
+
+A given-up tool **stays** in the list of started tools with `is_available` set to `False`.
+
+### `startTools` ###
+
+```python
+def startTools(
+    pending_tools_meta: list[ToolMeta], reload_packages: bool
+) -> list[ToolMeta]
+```
+
+#### Description ####
+
+Installs the dependencies of the tools and starts them, then returns those that are running. A tool that fails is skipped.
+
+#### Notes ####
+
+- Installs run in a pool of `DEPENDENCIES_MAX_PARALLEL_INSTALLS` threads, starts in a pool with one thread per `CPU` core. A tool is submitted for start as soon as its own install finishes, so one slow install does not hold back the others.
+- The requirements are read from the **copy** of the tool, because the tool user cannot read the original.
+- `main` sorts the returned tools by id before it passes them to the `proxy`. Installs end in any order, and a client list in the same order on every start keeps the prompt cache of `LLM` clients.
+- An exception, e.g. the `KeyboardInterrupt` of a signal, leaves the function at once. Installs and starts that have not begun are cancelled, the running ones go on in their threads.
 
 ### `startTool` ###
 
@@ -119,6 +145,8 @@ Sends one message to the runner as **one line**.
 
 Backslashes and newlines are escaped, so a multi-line message (*e.g. a traceback*) stays on one line. The runner reverses the escaping in `_unescapeMessage`. A lock keeps the lines of different threads from mixing. The output goes to the original `sys.stdout.buffer`, the pipe to the runner, because `sys.stdout` itself is redirected into logging.
 
+The process runs with `-u`, so that pipe has no buffer, and a signal that comes during a long write makes it write only part of the line. The write is repeated until the whole line is out, otherwise the rest would be lost and the next line would be glued to it.
+
 ### `MessageHandler` ###
 
 ```python
@@ -144,6 +172,8 @@ Text stream that turns every written line into a log record. It replaces `sys.st
 - `write` logs every **complete** line and keeps the rest until the next write. Empty lines are dropped.
 - The records use `stacklevel=2`, so the log shows the code that called `print`, not the stream itself.
 - `flush` logs the text that is still waiting for its newline.
+- Text without a newline is logged once it grows to `WRAPPER_MAX_LINE_LENGTH` characters, so a progress bar without newlines never waits in memory without a limit.
+- `encoding` is `utf-8` and `errors` is `backslashreplace`, the same as `writeMessage` uses. Some libraries read them before they write.
 
 ### Uncaught exceptions ###
 
@@ -195,7 +225,7 @@ Every check is a comparison followed by a return, so a jump skips only a few ins
 
 1. A system call of another `ABI` (*e.g. 32-bit*) **kills the process**, because its numbers mean other calls.
 2. Every call of the `x32` `ABI` is denied. It reaches the same calls under numbers with an extra bit set, which would slip past the list.
-3. Every call of `_DENIED_SYSCALLS` is denied with `EPERM`: starting a program, starting a process, moving to other `CPU` cores and creating `System V IPC` objects. Those objects outlive the process and hold memory that no `rlimit` counts.
+3. Every call of `_DENIED_SYSCALLS` is denied with `EPERM`: starting a program, starting a process, moving to other `CPU` cores, creating `System V IPC` objects and creating memory files (`memfd_create`, `memfd_secret`). `System V IPC` objects outlive the process, and both they and memory files hold memory that no `rlimit` counts. The list also holds calls that the default profile of `Docker` denies anyway (`unshare`, `setns`, `io_uring_*`, `bpf`, `keyctl`, `add_key`, `request_key`, `userfaultfd`, `perf_event_open`, `ptrace`, `process_vm_*`), in case that profile shrinks.
 4. `clone3` is reported as missing (`ENOSYS`), so `glibc` falls back to `clone`. `clone3` passes its flags in memory, which a filter cannot read.
 5. `clone` is allowed only with `CLONE_THREAD`, i.e. when it creates a thread.
 6. Everything else is allowed.
@@ -224,7 +254,7 @@ def restrictBinding(port: int | None) -> None
 
 #### Description ####
 
-Limits `TCP` binding to a single port, or to none, with a `Landlock` ruleset. It covers `IPv4` and `IPv6`.
+Limits `TCP` binding to a single port, or to none, with a `Landlock` ruleset. It covers `IPv4` and `IPv6`. From `ABI 6` on, the ruleset also stops connecting to abstract unix sockets created outside the domain of the process.
 
 #### Notes ####
 
@@ -234,7 +264,7 @@ Limits `TCP` binding to a single port, or to none, with a `Landlock` ruleset. It
 - `Landlock` needs **ABI 4** or newer (*Linux 6.7*).
 - The process must have **exactly one thread**. `landlock_restrict_self` restricts only the calling thread, and the flag for all threads needs a newer kernel than `ABI 4`.
 - It relies on `no_new_privs`, which `blockNewProcesses` has already set.
-- The ruleset structure is declared without the `scoped` field of `ABI 6`, which older kernels do not know.
+- The abstract socket scope (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`) needs **ABI 6** (*Linux 6.12*). On an older kernel the `scoped` field is left out of the structure that is passed to the kernel, which does not know it, and the scope is not set. This is not an error, `warnAboutAbstractSockets` warns about it once in the `runner`.
 
 ### `ctypes` structures ###
 
@@ -290,6 +320,10 @@ class ReadyServer(uvicorn.Server)
 
 `uvicorn.Server` that sends `WRAPPER_READY_MARKER` to the runner once it accepts connections. Nothing is sent when the startup fails.
 
+#### Notes ####
+
+The marker is not sent when the server is being stopped already, e.g. because the service of the tool failed while the server was starting. Such a tool counts as not started and is skipped.
+
 ## Tool process (`src/MCPy_tool.py`) ##
 
 The **wrapper** around one tool. The runner starts it as the tool user with the interpreter of the server.
@@ -336,6 +370,8 @@ Runs `runService` of the tool and stops the whole tool when it ends.
 
 A service is expected to run as long as the tool does, so **both** an exception and a normal return stop the server. `BaseException` is caught, so `sys.exit` inside a service is noticed too.
 
+Running calls get `WRAPPER_STOP_TIMEOUT` to finish, then the process ends with `os._exit`. The server would otherwise wait for them without a limit, and the thread of a call cannot be stopped. Until the process ends, the tool looks ready to the runner while its service is gone. The `proxy` sends a call that was cut off once more, unless the manifest sets `resend` to `false`.
+
 ### `UnavailableMiddleware` ###
 
 ```python
@@ -380,7 +416,28 @@ Imports a tool and wraps its `runTool` in a `FastMCP` server.
 
 - The process **exits with code 1** when the tool cannot be imported, `runTool` is missing, `runService` is not callable or `runTool` cannot be turned into an `MCP` tool.
 - `strict_input_validation` is off, so slightly malformed arguments are accepted, e.g. *`"5"` for a number*.
-- `DropUnknownArgumentsMiddleware` is added unless `runTool` takes `**kwargs`.
+- `mask_error_details` is on, so a client does not get the message of an exception raised by a tool, only the message of a `ToolError`.
+- `DropUnknownArgumentsMiddleware` is always added. `fastmcp` refuses a `runTool` with `**kwargs`, so such a tool cannot be served at all.
+- The process also exits when the manifest does not match `runTool`, see `findParameterMismatches`.
+
+### `findParameterMismatches` ###
+
+```python
+def findParameterMismatches(
+    tool_dir: pathlib.Path, tool_parameters: dict[str, typing.Any]
+) -> list[str]
+```
+
+#### Description ####
+
+Compares the parameters of the manifest with the ones `runTool` takes and returns one message per mismatch.
+
+#### Notes ####
+
+- A parameter of the manifest that `runTool` does not take is a mismatch, because the wrapper would drop it before `runTool` gets it.
+- A **required** parameter of `runTool` (*one without a default*) that the manifest does not have is a mismatch, because no client would ever send it.
+- A parameter of `runTool` with a default may be left out of the manifest. Parameters `fastmcp` fills in itself, e.g. `Context`, are not compared.
+- `tool_parameters` is the schema `fastmcp` builds from the signature, so it is read from the same place that later checks the arguments.
 
 ### `main` ###
 
@@ -444,7 +501,7 @@ Connection of the `proxy` to the runner. The runner sends a new tool list on eve
 
 - `readToolList` returns `None` when the runner closed the connection.
 - `followUpdates` applies every following list until then.
-- `killTool` asks only **once** per process. Several calls may hit their timeout on the same one, so the sent `(tool id, generation)` pairs are remembered.
+- `killTool` asks only **once** per process. Several calls may hit their timeout on the same one, so the sent `(tool id, generation)` pairs are remembered. `isKilled` tells whether a process is among them. At most `PROXY_MAX_KILLED_ENTRIES` pairs are kept, the oldest are forgotten first. They belong to processes that ended long ago, so nothing asks about them any more.
 
 ### `BearerTokenVerifier` ###
 
@@ -454,17 +511,41 @@ class BearerTokenVerifier(fastmcp.server.auth.TokenVerifier)
 
 #### Description ####
 
-Accepts exactly one bearer token, `MCP_AUTH_TOKEN`.
+Accepts the bearer tokens of `MCP_AUTH_TOKEN`, one per client.
 
 #### Notes ####
 
-The tokens are compared with `hmac.compare_digest`. It takes the same time wherever they differ, so the token cannot be guessed byte by byte from the response times.
+The token sent is compared with **every** token of the list, with `hmac.compare_digest`. It takes the same time wherever they differ and the comparison does not stop at the first match, so neither the token nor its place in the list can be guessed from the response times.
+
+The `client_id` of the access token is `client-<position of the token in the list>`. `ProxyTool.run` uses it as the client of `CallQueues`, so the token itself is never stored.
+
+A request with a wrong token gets `401` and is logged as a **warning** with the address it came from (`_reportRejectedToken`). The warning comes at most once per `PROXY_AUTH_WARNING_INTERVAL` seconds and says how many requests were rejected since the previous one, so a flood of them cannot fill the log. The token sent is never logged. A request with **no** token is answered with `401` and not logged.
+
+### `_ResponseLimit`, `_LimitedTransport`, `_LimitedStream` ###
+
+```python
+class _ResponseLimit
+class _LimitedTransport(httpx2.AsyncHTTPTransport)
+class _LimitedStream(httpx2.AsyncByteStream)
+```
+
+#### Description ####
+
+Limit what a tool sends during one call to `PROXY_MAX_TOOL_RESPONSE_LENGTH`.
+
+#### Notes ####
+
+- The bytes of **all responses** of a call are counted together, **while they are received**, so a large response is never read whole.
+- The `Content-Encoding` header is **removed**. Otherwise a small compressed body would be unpacked into far more than was counted.
+- Going over the limit expires `_ResponseLimit.scope`, which surrounds the call. The `mcp` library could keep waiting for a response otherwise, e.g. by reconnecting.
+- `_forward` then raises `_ResponseTooLargeError`, whatever the library raised.
+- `_forward` raises the `max_sse_event_size` of the transport to `PROXY_MAX_TOOL_RESPONSE_LENGTH`. A tool answers with plain `JSON`, but once it sends anything before its result, e.g. a log message, the answer comes as `SSE`, and the **1 MiB** default of the library would break any larger result.
 
 ### `_createHttpClientFactory` ###
 
 ```python
 def _createHttpClientFactory(
-    socket_path: str,
+    socket_path: str, limit: _ResponseLimit
 ) -> collections.abc.Callable[..., httpx2.AsyncClient]
 ```
 
@@ -490,8 +571,28 @@ Tool shown to clients, whose calls go to the tool process.
 
 - Arguments are passed on **unchecked**, the tool process checks them in lax mode.
 - `call_timeout` is in seconds, `None` means no timeout.
+- `resend_calls` is the `resend` of the manifest.
 - `fromEntry` builds the tool from its entry in the tool list. It raises `KeyError` for a missing key and `pydantic.ValidationError` for a value of the wrong type.
 - `_forward` opens a **new `MCP` session** for every call and returns the result as the tool sent it, errors included. `init_timeout=0` turns off the timeout of the handshake, because a busy tool may answer late.
+- Log messages a tool sends over `MCP` are **dropped**. Without an own `log_handler` the client would write them to the log as the `proxy`. Only a warning naming the tool is logged, **once per call**.
+
+### `CallQueues` ###
+
+```python
+class CallQueues
+```
+
+#### Description ####
+
+One call at a time for every pair of a client and a tool. Other calls of the pair wait in the order they came.
+
+#### Notes ####
+
+- The client is the `client_id` of the access token, which is the place of the token in `MCP_AUTH_TOKEN`. Without tokens it is `None`, so all clients are one.
+- `slot` is an async context manager. It waits for the turn and holds it until the block ends, also when the block fails or is cancelled.
+- When `PROXY_MAX_QUEUED_CALLS` calls of the pair wait already, `slot` raises `_QueueFullError` at once.
+- A call that waits and is cancelled leaves the queue. It was not sent to the tool, so nothing is killed.
+- The queue has no time limit of its own. Every call ahead ends within its timeout. A tool without a timeout in its manifest that hangs blocks the calls behind it until its client cancels.
 
 ### `ProxyTool.run` ###
 
@@ -501,21 +602,32 @@ async def run(self, arguments: dict[str, typing.Any]) -> fastmcp.tools.ToolResul
 
 #### Description ####
 
-Runs a call on the tool process and handles restarts, timeouts and crashes.
+Runs a call on the tool process, after the calls of the same client to this tool that came earlier.
 
 #### Notes ####
 
-The loop works on the latest state of the tool:
+`run` only waits for its turn in `CallQueues` and turns a full queue into a `ToolError`: `Tool '<name>' is busy, <PROXY_MAX_QUEUED_CALLS> calls are already waiting for it, try again later`. The rest is done by `_runCall`, so the timeout counts from the start of the call and not from its place in the queue, and the turn is kept through restarts and sending the call again.
+
+`_runCall` handles restarts, timeouts and crashes. Its loop works on the latest state of the tool:
 
 - **`unavailable`** - fails at once with `TOOLS_UNAVAILABLE_MESSAGE`.
 - **`restarting`** - waits up to `PROXY_RESTART_WAIT` seconds, then fails.
+- **`ready`**, but the process was already asked to be killed (`RunnerChannel.isKilled`) - waits the same way. The runner still lists such a process as ready for a moment, and the next call of the queue comes exactly then. It would break with the process, or wait for the new one under its own timeout.
 - **`ready`** - forwards the call under the timeout of the manifest.
+
+A call that the client **cancels** while it runs on the tool makes the `proxy` ask the runner to kill that process too, and then the cancellation goes on. The call in the tool runs in a thread, which only ending the process stops. The request is sent once per process, so many cancelled calls kill it once. The `mcp` library treats a lost connection as a cancellation only for clients of protocol `2026-07-28` or newer, not for those that start with `initialize`.
+
+The result that comes back, an error of the tool included, gets a text block with `PROXY_RESULT_PREAMBLE` as the **first** item of `content`. It is added before the result is converted, because `ToolResult.from_mcp_result` keeps the result as it is on the wire. `structured_content` is not changed.
 
 When a forwarded call raises:
 
-1. **The timeout expired** - the runner is asked to kill that process and the call fails. It is **not** sent again.
+A response over `PROXY_MAX_TOOL_RESPONSE_LENGTH` fails the call **at once**. The tool is not killed and the call is not sent again. Otherwise:
+
+1. **The timeout expired** - the runner is asked to kill that process and the call fails. A broken connection to the runner does not change the message, the client still learns about the timeout. It is **not** sent again.
 2. **Otherwise** - the `proxy` waits up to `PROXY_CRASH_GRACE` seconds for the runner to report that the process ended. If the same process stays ready, the call failed for another reason and returns an error.
-3. **The process did end** - the call is sent again, at most `PROXY_MAX_CALL_RESENDS` times. After that it fails with a message saying the call may have caused the crash.
+3. **The process did end** - without `resend_calls` the call fails with a message saying it may have been partly executed. Otherwise it is sent again, at most `PROXY_MAX_CALL_RESENDS` times, and after that it fails with a message saying the call may have caused the crash.
+
+A call that returns logs one `INFO` line with the tool, the time from leaving the queue, and whether the result is an error or the call was sent again, e.g. `Tool 'greeting' answered in 0.60 s`. Arguments and results are not logged, they may hold private data.
 
 Errors the `proxy` has already logged use `_DUPLICATE_LOG_LEVEL` (`DEBUG`), which hides the second *"Error calling tool"* record of `fastmcp`.
 
@@ -523,7 +635,7 @@ Errors the `proxy` has already logged use `_DUPLICATE_LOG_LEVEL` (`DEBUG`), whic
 
 ```python
 async def serve(
-    listen_sockets: list[socket.socket], auth_token: str, allowed_hosts: list[str]
+    listen_sockets: list[socket.socket], auth_tokens: list[str], allowed_hosts: list[str]
 ) -> int
 ```
 
@@ -533,10 +645,11 @@ Connects to the runner, registers its tools and serves them to clients.
 
 #### Notes ####
 
-- Tools are registered **once**, from the first list. A tool with an incomplete entry is skipped.
+- Tools are registered **once**, from the first list. A tool with an incomplete entry is skipped. `Serving N tool(s)` counts only the registered ones.
+- A broken first list, the states of the tools included, ends the `proxy` with exit code **1** and an error in the log, not a raw traceback.
 - `host_origin_protection=True` checks the `Host` header of **every** request against `DNS rebinding`. The value `"auto"` would check only on a loopback address, which the `proxy` behind a `Docker` port is not.
 - `log_config=None` keeps the logging of `MCPy_common.py` instead of the one of `uvicorn`.
-- The server and the reading of tool lists run side by side. If the server stops first (*`SIGTERM`*), the exit code is **0**. If the connection to the runner is lost or sends a broken message, the server is stopped and the exit code is **1**.
+- The server and the reading of tool lists run side by side. If the server stops first, the exit code is **0** after `SIGTERM`, and **1** with the exception in the log when the server failed. If the connection to the runner is lost or sends a broken message, the process ends **at once** with exit code **1** and the runner restarts it. Waiting for the running calls could take forever, because a `proxy` without the runner cannot have a tool killed for its timeout.
 
 ### `main` ###
 
@@ -551,7 +664,7 @@ Restricts the process like a tool, then serves every tool of the runner over `MC
 #### Notes ####
 
 - The logger of `httpx2` is raised to `WARNING`, otherwise every request to a tool logs one `INFO` line.
-- `MCP_AUTH_TOKEN` is **removed** from the environment right away, so nothing that dumps the environment later shows it.
+- `MCP_AUTH_TOKEN` is **removed** from `os.environ` right away, so code that dumps the environment later does not show it. `/proc/<pid>/environ` still does, to `mcpy` and `root`.
 - The family and type of each socket are read from the file descriptor itself.
 
 ## Constants (`src/helpers/constants.py`) ##
@@ -565,14 +678,20 @@ All fixed values of the server. Names are grouped by a prefix that matches the s
 - `TOOLS_DIR` - folder scanned for tools at startup. Its parent must belong to `root` with mode `700`, so tool users reach only their own copy of a tool, never the original.
 - `TOOLS_CODE_DIR` - every tool is copied at startup to `<TOOLS_CODE_DIR>/<user name>/<tool name>`, e.g. *`/run/mcpy/tools/mcpy_100001/greeting`*, and runs from that copy.
 - `TOOLS_CODE_DIR_MODE` - owner `root`, group the tool user, so the tool can read its copy but not change it.
+- `TOOLS_MAX_MANIFEST_SIZE` - the definitions of all tools travel to the `proxy` in one message of at most `PROXY_MAX_MESSAGE_LENGTH`. A message over that limit makes the `proxy` stop, so one huge manifest would stop the whole server. The `runner` reads at most this many bytes of a manifest.
+- `TOOLS_MAX_MANIFEST_DEPTH` - a manifest with about 250 levels of nested objects and lists still loads, but the `proxy` can then no longer send the tool list, so clients would get **no tools at all**. The limit stays well below that.
 - `TOOLS_MIN_PORT` - lower ports belong to system services such as `SSH`, and `Docker` lets every user of the container bind them.
-- `TOOLS_NAME_PATTERN` - tool names recommended by the `MCP` specification. Other names are still loaded, with a warning.
-- `TOOLS_DATA_DIR` - writable folder of every tool, also its working directory, `HOME` and `TMPDIR`, e.g. *`/app_store/tool_data/mcpy_100001`*.
-- `TOOLS_ENVIRONMENT` - environment of everything run as a tool user. Nothing is taken from the runner, whose environment may hold secrets. `MALLOC_ARENA_MAX` is set because `glibc` gives every thread its own **64 MB** of address space by default, which would eat up the memory limit of a tool with many threads.
+- `TOOLS_NAME_PATTERN` - tool names recommended by the `MCP` specification. A tool with another name is skipped.
+- `TOOLS_DATA_DIR`, `TOOLS_DATA_SUBDIR` - the writable folder of a tool, also its working directory, `HOME` and `TMPDIR`, is `<TOOLS_DATA_DIR>/<user name>/<TOOLS_DATA_SUBDIR>`, e.g. *`/app_store/tool_data/mcpy_100001/data`*.
+- `TOOLS_DATA_HOLDER_MODE` - mode of the folder around it, owner `root`, group the tool user. Another tool can `stat` it, so the tool must not be able to change anything about it.
+- `TOOLS_DATA_DIR_MODE` - owner `root`, group the tool user, so the tool writes in the folder but cannot change its mode.
+- `TOOLS_ENVIRONMENT` - environment of everything run as a tool user. Nothing is taken from the runner, whose environment may hold secrets. A tool loads its own settings from a `.env` file in its folder. `MALLOC_ARENA_MAX` is set because `glibc` gives every thread its own **64 MB** of address space by default, which would eat up the memory limit of a tool with many threads.
 - `TOOLS_LOCKED_RUNTIME_DIRS` - `Docker` mounts these writable for everyone when the container starts, so the image cannot close them and the runner does it.
 - `TOOLS_UNAVAILABLE_MESSAGE` - written for the model. *"Unavailable"* alone reads as temporary, and a model would keep calling the tool.
 
 **`TOOLS_DEFAULT_LIMITS`** is used when a manifest has no `limits` key or leaves a value out. `memory_mb`, `cpus` and `max_open_files` are capped to what the container has.
+
+**`TOOLS_LIMIT_RANGES`** holds the lowest and highest value of every limit, checked in `_parseManifest`. The lowest ones come from tests: below them a tool fails before it starts, or starts and fails every call. The highest ones catch typos, e.g. a `max_file_mb` of `2^44` does not fit the `rlim_t` of the kernel and made the tool crash with `OverflowError`.
 
 - `memory_mb` - address space and private writable memory in `MB`. `RAM` itself cannot be limited without `cgroups`, `Linux` ignores `RLIMIT_RSS`.
 - `cpus` - number of `CPU` cores the process may run on.
@@ -586,16 +705,20 @@ All fixed values of the server. Names are grouped by a prefix that matches the s
 - `WRAPPER_MAX_RESTARTS` - restarts in a row a tool or the `proxy` gets, one more end gives it up.
 - `WRAPPER_STABLE_TIME` - seconds a process has to work after it was ready, so that its end resets the count.
 - `WRAPPER_STOP_TIMEOUT` - seconds the processes get after `SIGTERM` before they are killed. Also used as the limit when waiting for their threads.
-- `WRAPPER_MAX_LINE_LENGTH` - longer output lines are cut, so one tool cannot flood the log.
+- `WRAPPER_MAX_LINE_LENGTH` - longer output lines are cut.
+- `WRAPPER_LOG_WINDOW`, `WRAPPER_LOG_BUDGET`, `WRAPPER_LOG_MIN_LINE_SIZE` - a tool writing more than the budget within the window is killed. The budget is below the line length, so a cut line is always over it.
 
 ### Proxy ###
 
 - `PROXY_USER` - created in the `Dockerfile`, with `SOCKETS_GROUP` as its group.
-- `PROXY_LOG_NAME` - the brackets keep it apart from tool names that match `TOOLS_NAME_PATTERN`.
 - `PROXY_LIMITS` - same keys as `TOOLS_DEFAULT_LIMITS` without `cpus`, because the `proxy` may run on every core. It needs one file descriptor per client connection and one per call in progress.
 - `PROXY_CRASH_GRACE` - seconds a tool has, after a call to it broke off, to show up as ended in the tool list.
+- `PROXY_MAX_KILLED_ENTRIES` - kill requests the `proxy` remembers, so the memory does not grow with every timeout over the life of the process.
 - `PROXY_MAX_CALL_RESENDS` - without it, a call that crashes the tool every time would run again until the tool is given up.
+- `PROXY_MAX_TOOL_RESPONSE_LENGTH` - without it, one large response takes the `proxy` over its `memory_mb` and breaks the calls of every tool.
 - `PROXY_MAX_MESSAGE_LENGTH` - longest message of the runner, i.e. the tool list with all manifests.
+- `PROXY_MAX_QUEUED_CALLS` - calls of one client that may wait for one tool. More would pile up behind a slow tool without end, so the next one is refused.
+- `PROXY_RESULT_PREAMBLE` - text block put in front of every result of a tool, `{name}` is the tool name. The isolation of the processes does not reach the model, which may read orders in a result.
 - `PROXY_MAX_REQUEST_LENGTH` - longest request of the `proxy` the runner reads.
 
 ### Dependencies ###
@@ -606,7 +729,7 @@ All fixed values of the server. Names are grouped by a prefix that matches the s
 - `DEPENDENCIES_PACKAGES_MODE` - `chmod` mode of the packages outside an install, with owner `root` and the group of the tool user.
 - `DEPENDENCIES_CONSTRAINTS_FILE` - versions of every server package, written by `uv pip freeze` in the `Dockerfile`.
 - `DEPENDENCIES_INSTALL_TIMEOUT` - covers downloading and building packages.
-- `DEPENDENCIES_MAX_PROCESSES` - processes and threads of a tool user during an install. It is about **20** times the peak measured for 15 packages built from source at once on 8 cores (**54**). With all parallel installs it is still far below the `PID` limit of the container, so a fork bomb in build code cannot starve everything else.
+- `DEPENDENCIES_MAX_PROCESSES` - processes and threads of a tool user during an install. It is about **20** times the peak measured for 15 packages built from source at once on 8 cores (**54**). One install can use at most half of the default `PID` limit of the container (`pids_limit: 2048`), so a fork bomb in one build cannot starve everything else. The limit counts per install, so `DEPENDENCIES_MAX_PARALLEL_INSTALLS` installs together may reach `4096`, which is above `pids_limit`. Fork bombs in two builds running at the same time can still use up the process ids of the whole container.
 - `DEPENDENCIES_COMMAND_TIMEOUT` - one `chown` or `chmod` of the packages, or killing the processes of a tool user.
 
 ### Other groups ###
@@ -614,13 +737,14 @@ All fixed values of the server. Names are grouped by a prefix that matches the s
 - `NETWORK_CHAIN` - `iptables` chain with the rules for tool users, rebuilt on every start.
 - `NETWORK_DOCKER_DNS` - `DNS` server `Docker` runs inside every container on a user-defined network.
 - `SETTINGS_PREFIX` - environment variables with this prefix are read by the server. Unknown ones only log a warning.
-- `SETTINGS_MIN_TOKEN_LENGTH` - `secrets.token_urlsafe(32)` gives **43** characters.
+- `SETTINGS_MIN_TOKEN_LENGTH` - shortest token of `MCP_AUTH_TOKEN`. `secrets.token_urlsafe(32)` gives **43** characters.
 - `SOCKETS_FILE_MODE` - owner and group can connect, others cannot, because connecting needs write permission.
 - `LOG_DIR` / `LOG_DIR_MODE` - written by the runner only. Only `root` can read the logs, which hold the output of every tool.
 - `LOG_LEVEL` - level of the log **file**. The console level comes from `MCP_VERBOSE_LEVEL`.
 - `LOG_VERBOSE_LEVELS` - maps `MCP_VERBOSE_LEVEL` to a `loguru` level, `None` turns console logging off.
 - `LOG_DIAGNOSE` - `False` keeps variable values, secrets included, out of tracebacks.
-- `USERS_MIN_UID` - far above the `UIDs` used on the host.
+- `LOG_RUNNER_NAME` / `LOG_PROXY_NAME` - names of the server processes in the log origin, shown in square brackets like tool names, e.g. `[runner]/<logger>`. No tool may take them.
+- `USERS_MIN_UID` - far above the `UIDs` used on the host. Tool `UIDs` start right above it, so the first tool user is `mcpy_100001`.
 - `USERS_MAX_UID` - `4294967295` is `(uid_t)-1`, reserved as *"no user"*, so the maximum is one below it.
 
 ## Settings (`src/helpers/settings_helpers.py`) ##
@@ -652,7 +776,7 @@ The declarations of all settings.
 
 A **required** setting must be declared, even if empty, or the runner does not start. An empty value still has to pass the type and the validator. An **optional** setting falls back to its default when it is missing or empty.
 
-- `MCP_AUTH_TOKEN` *(required)* - bearer token clients must send. Declared empty, the `proxy` runs without authentication. Because it is required, a missing or misspelled variable cannot turn authentication off.
+- `MCP_AUTH_TOKEN` *(required)* - bearer tokens clients must send, separated by commas, one per client. Declared empty, the `proxy` runs without authentication. Commas without a token are an error, not an empty list. Because it is required, a missing or misspelled variable cannot turn authentication off.
 - `MCP_VERBOSE_LEVEL` - console verbosity.
 - `MCP_RELOAD_PACKAGES` - reinstall the packages of all tools.
 - `MCP_HOST` - address the `proxy` listens on inside the container. `0.0.0.0` is needed for a port published by `Docker`.
@@ -670,7 +794,7 @@ def _isPort(value: int) -> bool
 ```
 
 ```python
-def _isAuthToken(value: str) -> bool
+def _isAuthTokenList(value: list[str]) -> bool
 ```
 
 ```python
@@ -679,9 +803,9 @@ def _isHostList(value: list[str]) -> bool
 
 #### Description ####
 
-- `_isVerboseLevel` - a key of `LOG_VERBOSE_LEVELS`.
+- `_isVerboseLevel` - a key of `LOG_VERBOSE_LEVELS`, in any letter case. `setupLogger` looks the level up in upper case.
 - `_isPort` - between **1** and **65535**.
-- `_isAuthToken` - empty, or at least `SETTINGS_MIN_TOKEN_LENGTH` characters, so it resists guessing.
+- `_isAuthTokenList` - empty, or every token has at least `SETTINGS_MIN_TOKEN_LENGTH` characters, no whitespace and appears once. Two equal tokens would be one client.
 - `_isHostList` - no entry contains whitespace or `/`, and none is a bare `*`, which would let every `Host` through.
 
 ### `_convertValue` ###
@@ -696,7 +820,7 @@ Converts the text of an environment variable to the declared type.
 
 #### Notes ####
 
-Booleans are parsed by hand and accept only `true` or `false` in any letter case, because `bool("false")` is `True`. A list is written as comma separated entries, empty ones are dropped.
+Booleans are parsed by hand and accept only `true` or `false` in any letter case, because `bool("false")` is `True`. A list is written as comma separated entries, empty ones are dropped. A value that has only empty entries (*e.g. `,`*) raises `ValueError`.
 
 ### `loadSettings` ###
 
@@ -711,8 +835,23 @@ Reads, converts and validates all declared settings from the environment.
 #### Notes ####
 
 - Every problem is collected first and reported in **one** error, so a broken configuration can be fixed in one go.
-- Unknown variables with `SETTINGS_PREFIX` only log a warning, as they are most likely typos.
-- Every value is logged. A secret is shown as `<hidden>`, also inside error messages.
+- A secret is shown as `<hidden>` inside error messages.
+- Nothing is logged here, except the error itself, because the logger is set up only once the settings are known. The values are logged by `logSettings`.
+
+### `logSettings` ###
+
+```python
+def logSettings(settings: dict[str, typing.Any]) -> None
+```
+
+#### Description ####
+
+Logs the value of every setting, with `(default)` after a value that was not given, and a warning for every unknown variable with `SETTINGS_PREFIX`, as these are most likely typos.
+
+#### Notes ####
+
+- Called right after `setupLogger`, so the lines reach the log file and follow `MCP_VERBOSE_LEVEL`.
+- A secret is shown as `<hidden>`.
 
 ## Logger setup (`src/helpers/logging_helpers.py`) ##
 
@@ -728,7 +867,37 @@ Sets up `loguru` with a console sink and a rotating file sink in `LOG_DIR`.
 
 #### Notes ####
 
-The folder is created if missing and closed to everyone but `root`. The default sink of `loguru`, which logs everything from `DEBUG` up to `stderr`, is removed first. The level `NONE` leaves the console without logs, the file is still written.
+The folder is created if missing and closed to everyone but `root`. The default sink of `loguru`, which logs everything from `DEBUG` up to `stderr`, is removed first. The level `NONE` leaves the console without logs, the file is still written. At the end `_removeOldLogs` runs.
+
+### `_removeOldLogs` ###
+
+```python
+def _removeOldLogs(log_directory: pathlib.Path) -> None
+```
+
+#### Description ####
+
+Keeps only the newest `LOG_KEEP_LAST_LOGS` files `log-*.log`, the one just opened included. Each removed file is logged.
+
+#### Notes ####
+
+- `loguru` removes old files only when a file reaches `LOG_ROTATION_SIZE`. A server restarted every day with less log than that would add a file on each new day, and none would ever be removed.
+- Files are ordered by the time of their last write, the same way `loguru` orders them. Other files in the folder are not touched.
+
+### `setThreadErrorHandler` ###
+
+```python
+def setThreadErrorHandler(on_error: collections.abc.Callable[[], None]) -> None
+```
+
+#### Description ####
+
+Sets `threading.excepthook`, so an exception nobody caught in a thread of the runner is logged as `CRITICAL` with the thread name and the traceback. Then `on_error` is called.
+
+#### Notes ####
+
+- The default hook of `Python` writes only to `stderr`, so the log file would not show the exception.
+- The thread names tell what failed: `watch-<tool name>`, `output-<tool name>`, `uv-<user name>`, `watch-proxy`, `proxy-channel` and `proxy-requests`.
 
 ## Tool discovery (`src/helpers/tools_helpers.py`) ##
 
@@ -745,7 +914,21 @@ A tool found in the tools directory, described by its manifest. The dataclass is
 
 #### Notes ####
 
-`limits` holds `TOOLS_DEFAULT_LIMITS` merged with the values of the manifest, already capped. `port` is the only `TCP` port the tool may bind, `None` means no port at all. `getToolAsDict` builds the definition sent to the `proxy`: id, name, description, parameters and timeout. Paths stay out, the `proxy` only needs what it shows to the client and the timeout it enforces.
+`limits` holds `TOOLS_DEFAULT_LIMITS` merged with the values of the manifest, already capped. `port` is the only `TCP` port the tool may bind, `None` means no port at all. `resend` is `False` only when the manifest says so. `getToolAsDict` builds the definition sent to the `proxy`: id, name, description, parameters, timeout and `resend`. Paths stay out, the `proxy` only needs what it shows to the client and what it enforces.
+
+### `_measureDepth` ###
+
+```python
+def _measureDepth(value: typing.Any) -> int
+```
+
+#### Description ####
+
+Counts how many levels of objects and lists a `JSON` value has.
+
+#### Notes ####
+
+It goes through the value level by level, because a recursive function would itself fail on a value nested too deep.
 
 ### `_parseManifest` ###
 
@@ -759,11 +942,15 @@ Reads a `manifest.json` and checks its keys, types and values.
 
 #### Notes ####
 
-- `description` and `parameters` are required, `timeout`, `port` and `limits` are optional.
+- A file larger than `TOOLS_MAX_MANIFEST_SIZE`, or nested deeper than `TOOLS_MAX_MANIFEST_DEPTH`, raises `ValueError`, so the tool is skipped with an error in the log.
+- A file that starts with a `BOM` (*added by some Windows editors*) is read normally.
+- `$schema` in `parameters` has to be a string, because `jsonschema` fails with an unrelated `AttributeError` on any other type.
+- `description` and `parameters` are required, `timeout`, `port`, `resend` and `limits` are optional.
+- `timeout` must be positive, `port` between `TOOLS_MIN_PORT` and **65535**, and every limit inside its range of `TOOLS_LIMIT_RANGES`.
 - Types are checked with `type()` instead of `isinstance()`, because `bool` is a subclass of `int`.
 - `null` in an optional key means the same as a missing key.
 - `parameters` must be a valid `JSON Schema` of type `object`. Clients get the schema as it is, so a broken one is caught here instead of by a client that then refuses the tool or the whole server.
-- An unknown limit name is an **error**, a typo would otherwise silently fall back to the default.
+- An unknown key and an unknown limit name are an **error**, a typo such as `timout` would otherwise silently turn the setting off.
 
 ### `_getAvailableMemoryMb` ###
 
@@ -791,6 +978,50 @@ Merges the limits of a manifest into the defaults and caps them to what the cont
 
 `memory_mb`, `cpus` and `max_open_files` are capped, each with a warning. The cap of `max_open_files` is the inherited hard limit, which a process without `root` cannot exceed.
 
+### `_rejectOutsideLinks` ###
+
+```python
+def _rejectOutsideLinks(tool_dir: pathlib.Path) -> None
+```
+
+#### Description ####
+
+Refuses a tool with a symbolic link that leads out of its folder.
+
+#### Notes ####
+
+- The tool runs from a copy, where such a link would lead nowhere or to the original, which the tool user cannot read.
+- An absolute link is refused even when it points inside the folder, because in the copy it still points to the original.
+- A relative link is resolved with every link on its way, so `self -> .` followed by `self/../x` is caught too.
+- A folder that cannot be listed is skipped here, copying the tool fails on it anyway.
+- Hidden folders are not checked, because they are not copied, e.g. a `.venv` whose links point to the system `Python`. A hidden **link** is checked like any other, because it is copied.
+
+### `removeOldToolCopies` ###
+
+```python
+def removeOldToolCopies() -> None
+```
+
+#### Description ####
+
+Removes all tool copies of the previous start, also of tools that are gone from `TOOLS_DIR`. `TOOLS_CODE_DIR` lies in the container layer, so it outlives a restart.
+
+### `hashToolCode` ###
+
+```python
+def hashToolCode(code_dir: pathlib.Path) -> str
+```
+
+#### Description ####
+
+Hashes the code of a tool with `SHA-256`: every `.py` file, in subfolders too, and `requirements.txt`.
+
+#### Notes ####
+
+- `.env` and `manifest.json` are left out, so a change of settings or of the description does not count as new code.
+- The copy from `copyToolCode` is hashed, so hidden folders and `__pycache__` are already gone.
+- Files are sorted and every file adds its path and length before its content, so a renamed or moved file changes the hash.
+
 ### `listTools` ###
 
 ```python
@@ -803,9 +1034,11 @@ Finds all tools in `TOOLS_DIR`. Every subfolder with a valid `manifest.json` and
 
 #### Notes ####
 
-- Files and hidden folders (*e.g. caches of editors and linters*) are skipped.
-- A broken tool is skipped with an error in the log, so it never prevents the others from loading.
-- A name outside `TOOLS_NAME_PATTERN` only gives a warning.
+- Files, hidden folders (*e.g. caches of editors and linters*) and folders starting with `__` (*e.g. `__pycache__`*) are skipped, each with an `INFO` line, so a tool named that way does not vanish without a word.
+- A folder that is a **symbolic link** is skipped with a warning. A `manifest.json`, `tool.py` or `requirements.txt` that is a symbolic link makes the tool skipped with an error, because the `runner` reads these files as `root`.
+- A symbolic link anywhere in the tool that is absolute or leads out of its folder makes the tool skipped with an error, see `_rejectOutsideLinks`.
+- A broken tool is skipped with an error in the log, so it never prevents the others from loading. This covers **any** exception, e.g. `RecursionError` from `json` on a manifest with tens of thousands of levels.
+- A tool whose name is outside `TOOLS_NAME_PATTERN`, or equals `LOG_RUNNER_NAME` or `LOG_PROXY_NAME` in any letter case, is skipped with an error. The name is logged with `repr`.
 - Folders are sorted, so every start assigns the **same ids** in alphabetical order. Ids are given only to tools that loaded, so adding or breaking one tool shifts the ids of the following ones.
 
 ### `checkPortConflicts` ###
@@ -841,11 +1074,23 @@ Copies a tool to a folder that its user can read but not change.
 #### Notes ####
 
 - A copy from the previous start may be outdated, so it is replaced.
-- `__pycache__` folders are not copied.
-- Symbolic links are copied **as links**, so the tool opens them with its own rights.
-- `copytree` keeps the modes from the host, which may hide files from the group, so `chmod -R u=rwX,go=rX` is run afterwards.
+- `__pycache__` folders and **hidden folders** (*e.g. `.git`, `.venv`, `.ruff_cache`*) are not copied. Hidden **files** are, so the `.env` of a tool reaches it.
+- A failed `chmod` raises `OSError` with the message of `chmod`, which names the file. The exit code alone would say nothing.
+- Symbolic links are copied **as links**, so the tool opens them with its own rights. `listTools` has already refused links that lead out of the tool.
+- Anything that is not a file, a folder or a link (*a device, a pipe, a socket*) is **not copied**, with a warning in the log. The `runner` copies as `root`, and reading a device or a pipe could block the copy or fill the disk.
+- `copytree` keeps the modes from the host, which may hide files from the group or carry `setuid` and `setgid` bits, so `chmod -R u=rwX,go=rX,u-s,g-s` is run afterwards.
 
 ## Tool users (`src/helpers/users_helpers.py`) ##
+
+### `_runCommand` ###
+
+```python
+def _runCommand(command: list[str]) -> None
+```
+
+#### Description ####
+
+Runs a command that manages users or groups and logs its error output when it fails, then raises the error again.
 
 ### `_addGroup` / `_addUser` / `_deleteGroup` ###
 
@@ -863,7 +1108,7 @@ def _deleteGroup(user_name: str) -> None
 
 #### Description ####
 
-Wrappers around `groupadd`, `useradd` and `groupdel`, which log the error output before raising.
+Wrappers around `groupadd`, `useradd` and `groupdel`, run through `_runCommand`.
 
 #### Notes ####
 
@@ -903,14 +1148,50 @@ Creates a folder owned by a tool user if missing and sets its mode.
 
 Only the folder itself gets the owner and mode. Files already inside were created by the tool user, and the mode of the folder alone decides who can enter it.
 
+### `createDataDir` ###
+
+```python
+def createDataDir(path: pathlib.Path, user_name: str, mode: int) -> None
+```
+
+#### Description ####
+
+Creates the data folder of a tool if missing, owned by `root` with the group of the tool, and sets its mode.
+
+#### Notes ####
+
+An owner can always change the mode, so the tool must not be the owner, or it could open its data to other tools. Linux checks the right to enter every folder along a path, so files the tool opens up inside stay out of reach too. A **symbolic link** is refused, because `chown` and `chmod` would follow it as `root`. The folder around the data folder is secured **first**, so the tool cannot replace the inner one in between.
+
 ## UID registry (`src/helpers/registry_helpers.py`) ##
 
-The registry maps `tool name` -> `UID` in `USERS_REGISTRY_FILE`, so a tool keeps its user, packages and data across restarts.
+The registry maps `tool name` -> `RegistryEntry` in `USERS_REGISTRY_FILE`, so a tool keeps its user, packages and data across restarts.
+
+### `RegistryEntry` ###
+
+```python
+class RegistryEntry(typing.TypedDict):
+    uid: int
+    code_hash: str | None
+```
+
+#### Description ####
+
+What the registry keeps about one tool: its `UID` and the hash of its code at the last start, `None` until the first one. In the file it is written as `{"uid": 100001, "code_hash": "..."}`.
+
+### `_toEntry` ###
+
+```python
+def _toEntry(value: typing.Any) -> RegistryEntry | None
+```
+
+#### Description ####
+
+Turns one value of the registry file into an entry, `None` when it is not valid. A bare integer is the format of registries from before code hashes and becomes an entry without a hash. A dictionary must have exactly the keys `uid` and `code_hash`.
 
 ### `_loadRegistry` ###
 
 ```python
-def _loadRegistry() -> dict[str, int]
+def _loadRegistry() -> dict[str, RegistryEntry]
 ```
 
 #### Description ####
@@ -919,30 +1200,33 @@ Reads the registry. A missing file means an empty registry.
 
 #### Notes ####
 
+- A file that starts with a `BOM` (*added by some Windows editors*) is read normally.
+- An entry that `_toEntry` refuses is an error that names the tool.
+- A `UID` given to two tools is an error that names both tools. It stops the `runner`, since the tools would share their user, folders and socket.
+
 > ⚠️ **WARNING** A broken file is **never** treated as empty, because starting over would give tools new `UIDs` and cut them off from their data.
 
 ### `_saveRegistry` ###
 
 ```python
-def _saveRegistry(registry: dict[str, int]) -> None
+def _saveRegistry(registry: dict[str, RegistryEntry]) -> None
 ```
 
 #### Description ####
 
-Writes the registry atomically.
+Writes the registry atomically, so a crash never leaves a half-written file or a lost entry.
 
 #### Notes ####
 
 The data goes to a temporary file in the same folder, is flushed to disk with `fsync`, and then replaces the registry in one step, so a crash never leaves a half-written file. `NamedTemporaryFile` creates it with mode `600`, readable by `root` only.
 
+- The temporary file is deleted when writing or replacing fails.
+- After the replacement the folder itself is flushed with `fsync` too, because the rename is stored in the folder. Without it a power loss could bring back the old registry, and a missing entry makes `checkRegistry` start a new registry for **every** tool.
+
 ### Registry access ###
 
 ```python
-def _findMaxRegistryUid() -> int
-```
-
-```python
-def findToolUid(tool_name: str) -> int | None
+def _findMaxRegistryUid(registry: dict[str, RegistryEntry]) -> int
 ```
 
 ```python
@@ -951,13 +1235,28 @@ def addToolUid(tool_name: str, uid: int) -> None
 
 #### Description ####
 
-- `_findMaxRegistryUid` - highest `UID` in the registry, `USERS_MIN_UID` when it is empty.
-- `findToolUid` - `UID` of a tool, `None` when it has none yet.
-- `addToolUid` - assigns a `UID` and saves the registry.
+- `_findMaxRegistryUid` - highest `UID` in an already loaded registry, `USERS_MIN_UID` when it is empty.
+- `addToolUid` - assigns a `UID` and saves the registry. The code hash stays `None` until `updateCodeHash`, called right after the code is copied.
 
 #### Notes ####
 
 `addToolUid` refuses a tool that already has a `UID` and a `UID` that belongs to another tool. Two tools with one `UID` would share their user, packages and data.
+
+### `updateCodeHash` ###
+
+```python
+def updateCodeHash(tool_name: str, code_hash: str) -> None
+```
+
+#### Description ####
+
+Saves the hash of the code of a tool. When it differs from the saved one, logs `Code of tool '<name>' changed since the last start, it keeps its data` as a `WARNING`.
+
+#### Notes ####
+
+- The new hash replaces the old one, so the warning comes once per change.
+- A tool without a saved hash, new or from an older registry, gets one without a warning.
+- The tool keeps its `UID` and data, the warning is only a hint that a different tool may have taken over an old name.
 
 ### Tool folders ###
 
@@ -991,19 +1290,21 @@ Entries were lost when tool folders exist but the registry is missing, or when a
 - packages and `uv` caches are **deleted**, they are reinstalled anyway,
 - data folders are **kept**, so they can be recovered by hand.
 
-### `getMaxToolUid` ###
+An **empty** registry is never started over. The folders above it are left over from an earlier reset, so doing it again would only repeat the warnings on every start until a new tool is registered.
+
+### `pickToolUid` ###
 
 ```python
-def getMaxToolUid() -> int
+def pickToolUid(tool_name: str) -> tuple[int, bool]
 ```
 
 #### Description ####
 
-Returns the highest `UID` in use, in the registry or by tool folders.
+Returns the `UID` of a tool and `False`. A tool without one gets the next free `UID` and `True`, and is registered with `addToolUid` once its user exists.
 
 #### Notes ####
 
-The folders count too, so a new tool never gets the `UID` of data left by a tool from a lost registry.
+A free `UID` lies above every `UID` in use, in the registry or by tool folders. The folders count too, so a new tool never gets the `UID` of data left by a tool from a lost registry.
 
 ## Dependencies (`src/helpers/dependencies_helpers.py`) ##
 
@@ -1021,7 +1322,7 @@ Builds the environment of a `uv` command: `TOOLS_ENVIRONMENT` plus the cache set
 
 #### Notes ####
 
-`TMPDIR` points to the cache, because `/tmp` is closed to tool users. `UV_NO_CONFIG` ignores any `uv.toml` or `pyproject.toml` around the working directory.
+`TMPDIR` points to the cache, because `/tmp` is closed to tool users. `HOME` points there too, because the tool user has no home and build code may write to it. `UV_NO_CONFIG` ignores any `uv.toml` or `pyproject.toml` around the working directory.
 
 ### `_runCommand` ###
 
@@ -1085,7 +1386,9 @@ Kills the processes of a tool user whose parent is `PID 1`. These have left the 
 ### `_runUv` ###
 
 ```python
-def _runUv(command: list[str], user_name: str, cache_dir: pathlib.Path) -> None
+def _runUv(
+    command: list[str], user_name: str, cache_dir: pathlib.Path, work_dir: pathlib.Path
+) -> None
 ```
 
 #### Description ####
@@ -1095,11 +1398,12 @@ Runs a `uv` command as a tool user with a process limit, then kills every proces
 #### Notes ####
 
 - `prlimit --nproc` sets the soft and hard limit alike, so build code cannot raise it again.
+- `installToolDependencies` passes the folder of the requirements as `work_dir`, because `uv` resolves relative paths in them against the working directory, not against the file.
 - The command runs in its own session, `Ctrl+C` in the terminal of the runner does not reach it.
 - Only `stderr` is read, `uv` writes its progress and errors there.
 - While `uv` runs, `_killOrphans` is called every `DEPENDENCIES_ORPHAN_CHECK_INTERVAL` seconds. A process that left the tree may hold a pipe `uv` reads from, and `uv` would wait for it until the timeout.
 - `_killUserProcesses` runs after success, failure and timeout. It also closes the pipe held by anything left in the background, so the reader thread ends. The thread is a daemon, so a pipe that never closes does not keep the runner alive.
-- The output is logged only on failure, with `repr`, so build code cannot add fake lines to the log.
+- The output is logged only after a failure or a timeout, with `repr`, so build code cannot add fake lines to the log.
 
 ### `_unlockPackages` / `_lockPackages` ###
 
@@ -1160,7 +1464,7 @@ Builds the path of the socket of a tool user, e.g. *`/run/mcpy/mcpy_100001.sock`
 ### `createUnixSocket` / `closeUnixSocket` ###
 
 ```python
-def createUnixSocket(socket_path: pathlib.Path, owner: str) -> socket.socket
+def createUnixSocket(socket_path: pathlib.Path) -> socket.socket
 ```
 
 ```python
@@ -1171,13 +1475,25 @@ def closeUnixSocket(
 
 #### Description ####
 
-Create a listening unix socket owned by the given user and `SOCKETS_GROUP`, and close it again together with its file.
+Create a listening unix socket owned by `root` and `SOCKETS_GROUP`, and close it again together with its file.
+
+### `removeOldSockets` ###
+
+```python
+def removeOldSockets() -> None
+```
+
+#### Description ####
+
+Removes the socket files of the previous start, also of tools that are gone. `SOCKETS_DIR` lies in the container layer, so it outlives a restart. Only sockets are removed, the `tools` folder of the copies stays for `removeOldToolCopies`.
 
 #### Notes ####
 
-- A stale socket file of a previous run is replaced, `bind` would otherwise fail with *"Address already in use"*.
+- A tool never owns its socket. An owner can change the mode, which would let other tools connect to it past the `proxy`.
+- Socket files of the previous start are removed once, by `removeOldSockets` before any socket is created. `bind` would otherwise fail with *"Address already in use"*.
 - When creation fails halfway, the file is removed, so it does not block the next attempt.
 - `closeUnixSocket` accepts `None` when the runner has already closed its copy and only the file is left.
+- `closeUnixSocket` does nothing on a socket that is closed already, and logs only when it removed the file. After an interrupted start both the thread of the start and the cleanup call it.
 
 ### `createTcpSockets` ###
 
@@ -1207,6 +1523,16 @@ def _runIptables(command: list[str], check: bool = True) -> bool
 
 Runs an `iptables` or `ip6tables` command and returns whether it succeeded. With `check` off, a failure is not logged or raised.
 
+### `_ensureRule` ###
+
+```python
+def _ensureRule(base: list[str], rule: list[str]) -> None
+```
+
+#### Description ####
+
+Appends an `iptables` or `ip6tables` rule unless `-C` finds it already there, so running the setup again adds no duplicates.
+
 ### `isolateToolNetwork` ###
 
 ```python
@@ -1215,7 +1541,7 @@ def isolateToolNetwork() -> None
 
 #### Description ####
 
-Stops tool users from opening connections to any address of the container itself, over `IPv4` and `IPv6`.
+Stops tool users from opening connections to any address of the container itself, and drops incoming `UDP` that does not answer an outgoing packet, over `IPv4` and `IPv6`.
 
 #### Notes ####
 
@@ -1223,11 +1549,59 @@ The rules live in their own chain, which is rebuilt on every call, so running th
 
 1. Create the chain, or empty it when it exists from an earlier start.
 2. Let through `ESTABLISHED,RELATED` traffic, i.e. answers of a tool service to clients that opened the connection.
-3. Let through the `DNS` server of `Docker`, which has an `IPv4` address only.
+3. Let through the `DNS` server of `Docker`, which has an `IPv4` address only. Only `UDP` and `TCP` port `53` of `127.0.0.11` is let through, matched by the original port, because `Docker` moves the query to another port of the same address.
 4. Reject every other connection to a local address.
 5. Send the traffic of tool users from `OUTPUT` through the chain, unless that rule is already there (`-C`).
+6. In `INPUT`, let through `UDP` with `ESTABLISHED,RELATED` state, let through queries to the `DNS` server of `Docker` (matched by the original port `53`, because `Docker` moves the query to another port of `127.0.0.11`, `IPv4` only) and drop all other `UDP`, again unless the rules are already there. Broadcast and multicast datagrams sent by a tool are looped back through `INPUT`, so this also stops tools from reaching each other over `UDP`.
 
 > ⚠️ **WARNING** The rules need the **`NET_ADMIN`** capability.
+
+- The steps run for `iptables`, then for `ip6tables`, in `_addRules`. `ip6tables` is skipped with a warning when `_hasIpv6Address` finds no `IPv6` address at all, `::1` included, which means `IPv6` is off in the kernel.
+- A failure is raised as `OSError` naming the program and the likely cause: missing `NET_ADMIN` for `iptables`, missing `ip6tables` kernel modules for `ip6tables`, because by then `iptables` has worked with the same capability.
+
+### `_hasIpv6Address` ###
+
+```python
+def _hasIpv6Address() -> bool
+```
+
+#### Description ####
+
+Tells whether the container has any `IPv6` address, read from `/proc/net/if_inet6`. A missing or empty file means `IPv6` is off.
+
+#### Notes ####
+
+`::1` counts too. A tool could reach the services of other tools over any `IPv6` address, so only a container without `IPv6` at all can do without `ip6tables`.
+
+### `dropNetworkAdmin` ###
+
+```python
+def dropNetworkAdmin() -> None
+```
+
+#### Description ####
+
+Takes `NET_ADMIN` and `SETPCAP` away from the `runner` and from every program it starts later. Called once, right after `isolateToolNetwork`.
+
+#### Notes ####
+
+- The bounding set is reduced first (`PR_CAPBSET_DROP`), so programs started as `root` cannot get the capabilities back. `SETPCAP` is needed for that, so it goes last. Then the effective, permitted and inheritable sets are reduced with `capset`.
+- Capabilities belong to a thread, so it has to run in the only thread of the process.
+- It raises `OSError` when the container lacks `SETPCAP`, which stops the `runner` with exit code `1`.
+
+### `warnAboutAbstractSockets` ###
+
+```python
+def warnAboutAbstractSockets() -> None
+```
+
+#### Description ####
+
+Logs one warning when the kernel has `Landlock` below `ABI 6` (`LANDLOCK_SCOPE_MIN_ABI`, *Linux 6.12*), because tools can then connect to each other through abstract unix sockets. Called once by the `runner` at the start.
+
+#### Notes ####
+
+- Nothing is logged when `Landlock` is missing. Every tool and the `proxy` report that when they start.
 
 ## Process handling (`src/helpers/process_helpers.py`) ##
 
@@ -1257,7 +1631,10 @@ def _logToolLine(tool_name: str, line: str, is_cut: bool) -> None
 
 ```python
 def _forwardProcessOutput(
-    process_name: str, output: typing.IO[bytes], ready: threading.Event
+    process_name: str,
+    output: typing.IO[bytes],
+    ready: threading.Event,
+    limited_process: subprocess.Popen[bytes] | None,
 ) -> None
 ```
 
@@ -1268,16 +1645,30 @@ Read the output pipe of a process line by line and log it with the logger of the
 #### Notes ####
 
 - `_unescapeMessage` reverses the escaping of `writeMessage`.
-- A record in the format `LEVEL|logger:function:line|message` keeps its level and origin, shown as `<tool name>/<logger>:function:line`. Any other line is logged as `INFO` with the tool name as its origin.
+- A record in the format `LEVEL|logger:function:line|message` keeps its level and origin, shown as `[<tool name>]/<logger>:function:line`. Any other line is logged as `INFO` with `[<tool name>]:<output>:0` as its origin.
+- A record with a level other than the five of `Python` (*e.g. `TRACE`, `Level 25`*) is logged as `WARNING` with `unknown log level '<level>': ` in front of the message. It counts as a record only when its origin matches `LOG_ORIGIN_PATTERN`, so a plain line like `a|b|c` stays `INFO`.
 - `loguru.logger.patch` replaces the location of the runner in the record with the one of the tool.
+- The origin is taken only when it matches `LOG_ORIGIN_PATTERN`, otherwise the record keeps the tool name alone. The message is kept either way.
 - The message is logged with `repr`, so newlines of a tool cannot start a fake log line.
-- A line longer than `WRAPPER_MAX_LINE_LENGTH` is cut and marked with `[line cut]`. The rest of it is thrown away, so it is not logged as new lines.
+- A line longer than `WRAPPER_MAX_LINE_LENGTH` is cut and marked with `[truncated]`. The rest of it is thrown away, so it is not logged as new lines.
 - Color codes are removed. The ready marker sets the event and is not logged.
+- An exception while one line is handled is logged and the reading goes on. The text comes from the tool, so it must not be able to stop the runner.
+- With `limited_process`, every line is counted by `_LogBudget` before anything else. The line that goes over the budget is logged, cut to `WRAPPER_LOG_BUDGET`, then the process group is killed and the rest of the output is read and dropped. Only tools have a budget.
 
-### `_signalProcessGroup` ###
+### `_LogBudget` ###
 
 ```python
-def _signalProcessGroup(
+class _LogBudget
+```
+
+#### Description ####
+
+Counts the output of a process in windows of `WRAPPER_LOG_WINDOW` seconds. `spend` returns `False` once a window holds more than `WRAPPER_LOG_BUDGET` bytes, and every line counts as at least `WRAPPER_LOG_MIN_LINE_SIZE`.
+
+### `signalProcessGroup` ###
+
+```python
+def signalProcessGroup(
     process: subprocess.Popen[bytes], signal_number: signal.Signals
 ) -> None
 ```
@@ -1293,12 +1684,14 @@ Sends a signal to a process and everything it started.
 ### `_logExit` ###
 
 ```python
-def _logExit(label: str, return_code: int, is_stopping: bool) -> None
+def _logExit(
+    label: str, return_code: int, is_stopping: bool, was_kill_requested: bool
+) -> None
 ```
 
 #### Description ####
 
-Logs how a process ended. A stop with code **0** or `SIGTERM` while stopping is `INFO`, anything else is an `ERROR`.
+Logs how a process ended. A stop with code **0**, `SIGTERM` or `SIGKILL` while stopping is `INFO`. A `SIGKILL` the `proxy` asked for (*a timeout or a cancelled call*) is a `WARNING`, because the `proxy` has already logged why. Anything else is an `ERROR`.
 
 ### `buildWrapperCommand` ###
 
@@ -1366,6 +1759,8 @@ def waitForExit(
     label: str,
     log_name: str,
     stopping: threading.Event,
+    has_log_budget: bool = False,
+    is_kill_requested: collections.abc.Callable[[], bool] = lambda: False,
 ) -> bool
 ```
 
@@ -1377,26 +1772,35 @@ Logs the output of a process until it ends, then kills what it left running and 
 
 - The output is read in a separate thread, so the end of the process is noticed even when something it started still holds the pipe open.
 - Children are not killed with their parent, so the whole group is killed.
+- `is_kill_requested` is asked only once the process has ended. A tool passes `lambda: tool_meta.kill_requested`, which `killToolProcess` sets before it sends the signal.
 - The ready event is also set at the end, so nobody keeps waiting for a process that is gone. The return value tells whether the process had been ready before.
 
-### `waitForRestart` ###
+### `restartProcess` ###
 
 ```python
-def waitForRestart(
+def restartProcess(
     label: str,
-    process: subprocess.Popen[bytes],
-    ready: threading.Event,
+    restart_counter: RestartCounter,
+    spawn: collections.abc.Callable[
+        [], tuple[subprocess.Popen[bytes], threading.Event]
+    ],
+    stopping_error: type[Exception],
+    give_up: collections.abc.Callable[[str], None],
     stopping: threading.Event,
-) -> bool
+    is_counted: bool = True,
+) -> subprocess.Popen[bytes] | None
 ```
 
 #### Description ####
 
-Waits until a restarted process is ready, and ends it when it hangs instead.
+Starts a tool or `proxy` process again after the previous one ended, or gives it up when `RestartCounter` says so. Shared by the watch threads of the tools and of the `proxy`, which pass their own `spawn` and `give_up`.
 
 #### Notes ####
 
-The watch thread of the ended process counts it as one more restart. A process that ended on its own is already handled there.
+- A restarted process that ends or hangs before it is ready counts as one more restart, because its own watch thread calls this function again. A hung one is ended here.
+- A restart after a timeout is not counted, the slow call is not a fault of the process.
+- When the process cannot even be created, it is given up, because without a process there is no watch thread to try again.
+- `give_up` gets the reason, so the log names it: too many restarts in a row or `cannot be started: <error>`.
 
 ### `abortStart` ###
 
@@ -1441,7 +1845,7 @@ A process may end right after it reported ready, and its watch thread may run be
 ### `_giveUpTool` ###
 
 ```python
-def _giveUpTool(tool_meta: ToolMeta) -> None
+def _giveUpTool(tool_meta: ToolMeta, reason: str) -> None
 ```
 
 #### Description ####
@@ -1451,22 +1855,6 @@ Marks a tool as unavailable and serves its socket with `MCPy_tool.py --unavailab
 #### Notes ####
 
 The runner closes its **own copy** of the socket, so once the unavailable process ends too, a client is refused at once instead of waiting. The socket file stays, so the unavailable process keeps answering on its copy.
-
-### `_restartToolProcess` ###
-
-```python
-def _restartToolProcess(tool_meta: ToolMeta, is_counted: bool = True) -> None
-```
-
-#### Description ####
-
-Starts the process of a tool again right away, or gives the tool up when `RestartCounter` says so.
-
-#### Notes ####
-
-- A restarted process that ends or hangs before it is ready counts as one more restart, because its watch thread calls this function again.
-- A restart after a timeout is not counted, the slow call is not a fault of the process.
-- When the process cannot even be created, the tool is given up, because without a process there is no watch thread to try again.
 
 ### `_watchToolProcess` ###
 
@@ -1534,7 +1922,7 @@ Starts a tool for the first time and waits until it is ready.
 
 #### Notes ####
 
-From then on the watch thread restarts it whenever it ends. A first start that fails is **not** retried.
+From then on the watch thread restarts it whenever it ends. A first start that fails is **not** retried: `stopping` is set before the process is ended, so a process that reports ready at the last moment is not restarted either.
 
 ### `terminateProcesses` ###
 
@@ -1548,7 +1936,37 @@ Ends processes together with everything they started.
 
 #### Notes ####
 
-All of them get `SIGTERM` at once and share **one** `WRAPPER_STOP_TIMEOUT`, so ending many processes takes as long as ending one. A process still running after that is killed with `SIGKILL`.
+All of them get `SIGTERM` at once and share **one** `WRAPPER_STOP_TIMEOUT`, so ending many processes takes as long as ending one. A process that has already ended gets no signal, because its `PID` may belong to another one by now. A process still running after that is killed with `SIGKILL`.
+
+### `checkContainerSeccomp` ###
+
+```python
+def checkContainerSeccomp() -> None
+```
+
+#### Description ####
+
+Makes sure the container runs under a `seccomp` filter of its runtime. Called once by the `runner` at the start.
+
+#### Notes ####
+
+- It reads the `Seccomp:` line of `/proc/self/status`. `0` means no filter, e.g. `seccomp=unconfined` or `privileged: true`, and raises `OSError`, which stops the `runner` with exit code `1`.
+- The filter of a tool is only the second line of defense, the profile of the runtime denies far more system calls.
+
+### `checkServerCodeReadOnly` ###
+
+```python
+def checkServerCodeReadOnly() -> None
+```
+
+#### Description ####
+
+Makes sure no user other than `root` can change the code of the server, the folder of `MCPy_runner.py` with everything inside. Called once by the `runner` at the start.
+
+#### Notes ####
+
+- A folder or file writable for its group or for other users raises `PermissionError`, which stops the `runner` with exit code `1`. The error names the first five such paths and counts the rest. Symbolic links are skipped, their own mode means nothing.
+- The `runner` runs this code as `root` at its next start, so a tool that could change it would get `root`.
 
 ### `killToolProcess` ###
 
@@ -1563,6 +1981,8 @@ Kills the process of a tool at the request of the `proxy`, e.g. after a timeout.
 #### Notes ####
 
 Nothing happens when `generation` is not the current process, which has then ended already, or when the tool is not ready, is stopping or was given up. `SIGKILL` is used, because a hung tool may not react to `SIGTERM`. `kill_requested` tells the watch thread not to count the restart.
+
+A process that ended on its own is left alone, so its end counts as a crash toward the restart limit and not as a kill for a timeout.
 
 ### `stopToolProcesses` ###
 
@@ -1633,6 +2053,16 @@ A process that worked for `WRAPPER_STABLE_TIME` after it was ready resets the co
 
 The runner side of the `proxy`: its process and the channel between the two.
 
+### `ProxyStoppingError` ###
+
+```python
+class ProxyStoppingError(RuntimeError)
+```
+
+#### Description ####
+
+A start of the `proxy` cut short because it is being stopped for good, which is not a fault.
+
 ### `_getToolState` ###
 
 ```python
@@ -1672,7 +2102,7 @@ def stop(self) -> None
 
 #### Description ####
 
-`start` opens the channel, starts the `proxy` and waits until it is ready. `stop` ends it for good and closes the channel.
+`start` opens the channel, starts the `proxy` and waits until it is ready. `stop` kills it for good and closes the channel.
 
 #### Notes ####
 
@@ -1715,8 +2145,9 @@ Create the channel socket, accept the `proxy` on it and close its connections.
 - The socket is reachable through `SOCKETS_GROUP`, which no tool user is in.
 - The kernel is asked who is on the other end (`SO_PEERCRED`). Only the **current `proxy` process** is accepted, any other connection is closed.
 - A new connection of the `proxy` replaces the old one, e.g. after a restart.
+- An error of `accept` is expected only while the `proxy` is being stopped. At any other time it stops the runner, because the next `proxy` could not connect.
 - A send gives up after `_SEND_TIMEOUT` seconds (`SO_SNDTIMEO`), so a `proxy` that stops reading cannot block the restart of a tool. Reads stay blocking.
-- `_closeConnection` does not take `_send_lock`, because `pushToolList` calls it while holding the lock.
+- `_closeConnection` does not take `_send_lock`, because `pushToolList` calls it while holding the lock. It compares and clears the connection under `_connection_lock`, so it can never clear a new connection that came in at that moment.
 
 ### Channel requests ###
 
@@ -1730,7 +2161,7 @@ def _handleRequest(self, request: str) -> None
 
 #### Description ####
 
-Handle the requests of the `proxy`, one per line: `list_tools` or `kill_tool <id> <generation>`.
+Handle the requests of the `proxy`, one per line. The only one is `kill_tool <id> <generation>`.
 
 #### Notes ####
 
@@ -1755,12 +2186,16 @@ def _watchProcess(
 ) -> None
 ```
 
+```python
+def _giveUp(self, reason: str) -> None
+```
+
 #### Description ####
 
-Start `MCPy_proxy.py` as `PROXY_USER`, and watch and restart it.
+Start `MCPy_proxy.py` as `PROXY_USER`, and watch and restart it. `_giveUp` logs the reason as `CRITICAL` and stops the runner.
 
 #### Notes ####
 
 - `MCP_AUTH_TOKEN` is passed in the **environment**, not in the arguments: `/proc/<pid>/cmdline` is readable by every user, `/proc/<pid>/environ` only by the owner.
 - The `proxy` may run on every core.
-- The watch thread works like the one of a tool. A `proxy` that was ready, or was itself a restart, is restarted at once, at most `WRAPPER_MAX_RESTARTS` times in a row.
+- The watch thread works like the one of a tool and restarts with the same `restartProcess`. A `proxy` that was ready, or was itself a restart, is restarted at once, at most `WRAPPER_MAX_RESTARTS` times in a row.

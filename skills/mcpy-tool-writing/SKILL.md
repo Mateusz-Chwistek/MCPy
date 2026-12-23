@@ -29,6 +29,7 @@ Both examples only show how a tool is built. They are not secured and not produc
 - [Service](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#mcpy-service)
 - [How arguments are checked](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#how-arguments-are-checked)
 - [Errors the client gets](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#errors-the-client-gets)
+- [Logging](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#8-logging)
 - [What does not work in a tool](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#what-does-not-work-in-a-tool)
 
 ## Folder

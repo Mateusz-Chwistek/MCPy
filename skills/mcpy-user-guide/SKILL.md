@@ -22,7 +22,7 @@ If the user has the repository locally, read the same files there instead.
 - Ask what you do not know: host OS (Linux, or Windows with Docker Desktop), where the client runs (same host, another container, another computer), and what the user changed.
 - Change only `config/.env`, `compose.override.yaml`, `tools/` and `scripts/`. Never edit `src/`, `compose.yaml`, `Dockerfile` or the `*.example*` files: an update of MCPy overwrites them.
 - Never ask for a token. Never show a token in your answer. If the user pastes one, tell them to generate a new one.
-- Never suggest `docker compose down -v`. It deletes the `mcpy-store` volume with the data of every tool.
+- Never suggest `docker compose down -v`. It deletes the `mcpy-store` volume with the data of every tool. The only exception is restoring a backup, see [Backup and restore](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#backup-and-restore). Before that, make sure the backup file exists and warn the user that all current data will be replaced.
 - Never suggest `privileged: true`, `seccomp=unconfined`, `network_mode: host` or removing `cap_drop`. They break the isolation, and with the first two the server refuses to start.
 - If you can run commands on the user's machine, ask before every command that changes something (`down`, `up`, `--build`, editing files).
 
@@ -88,6 +88,10 @@ Setup and configuration:
 - First install - [Quick start](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#quick-start)
 - Change or add a port, publish a tool panel - [Changing the port](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#changing-the-port)
 - Client in another container (e.g. llama.cpp) - [Client in another container](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#client-in-another-container-eg-llamacpp)
+- Add a tool written by someone else, what to check first - [Adding tools](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#adding-tools)
+- Remove a tool together with its data - [Removing a tool](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#removing-a-tool)
+- Back up or restore the data of tools - [Backup and restore](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#backup-and-restore)
+- Update MCPy to a new version - [Updating the server](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#updating-the-server)
 - Add a tool, tool folder and manifest - [Adding tools](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/README.md#adding-tools)
 - Settings and secrets of a tool (its own `.env`) - [Settings and secrets of a tool](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#settings-and-secrets-of-a-tool)
 - Where a tool keeps its data - [Where a tool keeps its files](https://github.com/Mateusz-Chwistek/MCPy/blob/v1.0.0/docs/MCPy_architecture.md#where-a-tool-keeps-its-files)

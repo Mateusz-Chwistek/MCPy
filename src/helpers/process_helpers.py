@@ -691,8 +691,7 @@ def _giveUpTool(tool_meta: ToolMeta, reason: str) -> None:
 
 def _killLeftoverPrograms(tool_meta: ToolMeta) -> None:
     """
-    Kill the programs a tool left running after its process ended. A tool without
-    programs cannot start any.
+    Kill the programs a tool left running after its process ended.
 
     :param tool_meta: The tool, with no process running.
     :type tool_meta: ToolMeta

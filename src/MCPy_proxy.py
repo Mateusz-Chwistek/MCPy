@@ -877,9 +877,8 @@ class ProxyTool(fastmcp.tools.Tool):
                 f", after {resend_count} resend(s)" if resend_count else "",
             )
 
-            # Both changes go before the conversion, which keeps the result as it is on
-            # the wire. Some clients give the model only the structured content, which
-            # has no notice. The wrapper drops it too, but a tool can change its wrapper
+            # Before the conversion, which keeps the result as it is on the wire. Some
+            # clients show the model only the structured content, without the notice
             result.structured_content = None
             result.content.insert(
                 0,

@@ -92,8 +92,7 @@ _DENIED_SYSCALLS: dict[str, int] = {
     "perf_event_open": 298,
 }
 
-# Calls of _DENIED_SYSCALLS allowed for a tool with programs. Landlock then decides
-# which programs it may start
+# Calls of _DENIED_SYSCALLS allowed for a tool with programs
 _PROGRAM_SYSCALLS: frozenset[str] = frozenset({"execve", "fork", "vfork"})
 
 # x86_64 number of clone(), allowed for threads only unless the tool has programs
@@ -475,8 +474,7 @@ def _buildSeccompFilter(allow_programs: bool) -> list[tuple[int, int, int, int]]
         (_BPF_RETURN, 0, 0, deny),
     ]
 
-    # Step 3: deny every call of _DENIED_SYSCALLS, a filter cannot see the name of
-    # the program
+    # Step 3: deny the calls of _DENIED_SYSCALLS
     name: str
     number: int
     for name, number in _DENIED_SYSCALLS.items():
@@ -488,8 +486,8 @@ def _buildSeccompFilter(allow_programs: bool) -> list[tuple[int, int, int, int]]
         # Step 4: report clone3() as missing, so glibc falls back to clone()
         (_BPF_JUMP_EQUAL, 0, 1, _SYSCALL_CLONE3),
         (_BPF_RETURN, 0, 0, _SECCOMP_RET_ERRNO | errno.ENOSYS),
-        # Step 5: allow clone() only with CLONE_THREAD, or without a namespace flag
-        # when programs are allowed. Any other call jumps straight to step 6
+        # Step 5: allow clone() only for threads, or also for programs but without
+        # namespaces. Any other call jumps straight to step 6
         (_BPF_JUMP_EQUAL, 0, 3, _SYSCALL_CLONE),
         (_BPF_LOAD_WORD, 0, 0, _SECCOMP_DATA_FIRST_ARGUMENT),
         (_BPF_JUMP_BITS_SET, 0, 1, _CLONE_NAMESPACES)
@@ -508,8 +506,7 @@ def installSeccompFilter(allow_programs: bool) -> None:
     changes of CPU cores, System V IPC objects and memory files. The filter
     covers every thread and cannot be removed.
 
-    :param allow_programs: Allow new processes and programs, which
-        ``restrictWithLandlock`` then limits to the declared ones.
+    :param allow_programs: Allow new processes and programs, but no namespaces.
     :type allow_programs: bool
 
     :raises OSError: When the machine is not x86_64 or the kernel refuses
@@ -601,8 +598,7 @@ def restrictWithLandlock(port: int | None, programs: list[str]) -> None:
         port at all.
     :type port: int | None
 
-    :param programs: Real paths of the programs. When empty nothing is set for
-        programs, because the ``seccomp`` filter blocks all of them.
+    :param programs: Real paths of the programs, may be empty.
     :type programs: list[str]
 
     :raises OSError: When Landlock is missing or older than ABI
@@ -752,8 +748,7 @@ def restrictProcess(arguments: argparse.Namespace) -> None:
         resource.RLIMIT_NPROC: arguments.max_threads,
         resource.RLIMIT_NOFILE: arguments.max_open_files,
     }
-    # Programs such as deno reserve far more address space than they use, and a
-    # program cannot raise a limit it inherits
+    # Some programs reserve far more address space than they use
     if not arguments.programs:
         limits[resource.RLIMIT_AS] = arguments.memory_bytes
     limit: int

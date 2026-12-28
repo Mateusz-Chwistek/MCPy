@@ -63,8 +63,7 @@ TOOLS_ENVIRONMENT: dict[str, str] = {
 
 # Limits used when the manifest of a tool leaves them out
 TOOLS_DEFAULT_LIMITS: dict[str, int] = {
-    # MB of address space and private writable memory, only the second one for a tool
-    # with programs
+    # MB of address space, for a tool with programs of private writable memory
     "memory_mb": 2048,
     # CPU cores the process may run on
     "cpus": 1,
@@ -89,12 +88,10 @@ TOOLS_LIMIT_RANGES: dict[str, tuple[int, int]] = {
 # Names of programs a manifest may declare, a name and never a path
 TOOLS_PROGRAM_PATTERN: str = r"^[A-Za-z0-9_.+-]{1,64}$"
 
-# Programs no manifest may declare, also when a declared name is a link to one of
-# them. The restrictions of a tool cover its programs as well, so this list is only
-# a second line of defense
+# Programs no manifest may declare, neither directly nor through a link
 TOOLS_DENIED_PROGRAMS: frozenset[str] = frozenset(
     {
-        # Shells, a mistake in a tool would let a model run any command line
+        # Shells
         *("sh", "bash", "dash", "ash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh"),
         *("busybox", "toybox"),
         # Another root folder, namespaces and containers
@@ -109,14 +106,14 @@ TOOLS_DENIED_PROGRAMS: frozenset[str] = frozenset(
         # Mounts, kernel modules and kernel settings
         *("mount", "umount", "losetup", "swapon", "swapoff", "modprobe", "insmod"),
         *("rmmod", "kmod", "kexec", "sysctl"),
-        # Network settings, iptables is a link to one of the xtables programs
+        # Network settings
         *("iptables", "ip6tables", "xtables-nft-multi", "xtables-legacy-multi"),
         *("nft", "ip", "tc"),
         # Limits and CPU cores of processes
         *("prlimit", "taskset", "chrt"),
         # Memory and system calls of other processes
         *("gdb", "strace", "ltrace", "perf", "bpftrace"),
-        # The loader starts any other program
+        # Program loader
         *("ld.so", "ld-linux-x86-64.so.2"),
     }
 )

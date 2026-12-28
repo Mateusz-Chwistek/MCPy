@@ -789,10 +789,8 @@ class ProxyTool(fastmcp.tools.Tool):
                     self.name,
                     limit_mb,
                 )
-                # A text result is sent twice, so it can only have half of the limit
                 raise fastmcp.exceptions.ToolError(
-                    f"The response of tool {self.name!r} is larger than "
-                    f"{limit_mb // 2} MB",
+                    f"The response of tool {self.name!r} is larger than {limit_mb} MB",
                     log_level=_DUPLICATE_LOG_LEVEL,
                 ) from None
             except asyncio.CancelledError:
@@ -879,7 +877,10 @@ class ProxyTool(fastmcp.tools.Tool):
                 f", after {resend_count} resend(s)" if resend_count else "",
             )
 
-            # Before the conversion, which keeps the result as it is on the wire
+            # Both changes go before the conversion, which keeps the result as it is on
+            # the wire. Some clients give the model only the structured content, which
+            # has no notice. The wrapper drops it too, but a tool can change its wrapper
+            result.structured_content = None
             result.content.insert(
                 0,
                 mcp.types.TextContent(

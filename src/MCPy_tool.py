@@ -211,6 +211,35 @@ class DropUnknownArgumentsMiddleware(fastmcp.server.middleware.Middleware):
         return await call_next(context)
 
 
+class DropStructuredContentMiddleware(fastmcp.server.middleware.Middleware):
+    """
+    Middleware that removes the structured content of a result, a second copy of
+    the data in ``content``.
+    """
+
+    async def on_call_tool(
+        self,
+        context: fastmcp.server.middleware.MiddlewareContext[typing.Any],
+        call_next: fastmcp.server.middleware.CallNext[typing.Any, typing.Any],
+    ) -> typing.Any:
+        """
+        Run the call, then drop the structured content of its result.
+
+        :param context: The call.
+        :type context: fastmcp.server.middleware.MiddlewareContext[Any]
+
+        :param call_next: The rest of the chain.
+        :type call_next: fastmcp.server.middleware.CallNext[Any, Any]
+
+        :return: The result of the call, with ``content`` only.
+        :rtype: Any
+        """
+
+        result: typing.Any = await call_next(context)
+        result.structured_content = None
+        return result
+
+
 def findParameterMismatches(
     tool_dir: pathlib.Path, tool_parameters: dict[str, typing.Any]
 ) -> list[str]:
@@ -304,7 +333,10 @@ def loadTool(
     )
     try:
         tool: fastmcp.tools.Tool = fastmcp.tools.Tool.from_function(
-            run_tool, name=tool_name
+            run_tool,
+            name=tool_name,
+            # A schema would require the structured content, which is dropped
+            output_schema=None,
         )
         mcp_server.add_tool(tool)
     except Exception:
@@ -332,6 +364,7 @@ def loadTool(
     mcp_server.add_middleware(
         DropUnknownArgumentsMiddleware(frozenset(tool.parameters.get("properties", {})))
     )
+    mcp_server.add_middleware(DropStructuredContentMiddleware())
 
     return mcp_server, run_service
 

@@ -1,5 +1,5 @@
 # MCPy #
-**Version:** `1.0.0` \
+**Version:** `1.1.0` \
 **License:** `MIT`
 
 **Plug-and-play** `MCP` server running in `Docker`. You add your own tools in `Python` by **dropping a folder into `tools/`** - no writing a server, no rebuilding the image.
@@ -272,6 +272,8 @@ To expose the server on the network, replace `127.0.0.1` with the host's address
 
 ## Adding tools ##
 
+> ⚠️ **WARNING** **Add only tools you trust.** A tool is code that runs on your server, and so are the packages it installs. Before you add a tool from someone else, read its code, `requirements.txt` and `manifest.json`.
+
 Each tool is one folder in `tools/`. **The folder name is the tool name.** It may hold only `A-Z`, `a-z`, `0-9`, `_`, `-` and `.` (*at most 128 characters*) and cannot be `runner` or `proxy`, otherwise the tool is skipped. The simplest tool looks like this:
 
 ```text
@@ -314,14 +316,13 @@ Optional:
 - `.env` - the tool's settings and secrets, e.g. an `API` key. The tool loads it with `dotenv.load_dotenv(pathlib.Path(__file__).parent / ".env")`, other tools cannot read it. Variables from `compose.yaml` and `config/.env`, including `TZ`, **do not reach the tools**, see [Settings and secrets of a tool](docs/MCPy_architecture.md#settings-and-secrets-of-a-tool).
 - `runService` in `tool.py` - an `HTTP` panel launched in the tool's thread. It requires a `port` key in the manifest (**min. port `1024`**) and that port published in `compose.override`. The panel is **not protected** by `MCP_AUTH_TOKEN`, and other containers in the same `Docker` network can reach it even when its port is not published, see [MCPy Service](docs/MCPy_architecture.md#mcpy-service).
 - `limits` in the manifest - `memory_mb`, `cpus`, `max_file_mb`, `max_threads`, `max_open_files`.
+- `programs` in the manifest - names of system programs the tool may start, e.g. `["ffmpeg"]`. They must be installed in the image with a script in `scripts/`, see [Programs a tool may start](docs/MCPy_architecture.md#programs-a-tool-may-start).
 - `resend` in the manifest - set it to `false` when a call **must not run twice** (*e.g. it sends a message*). By default a call interrupted by a crash or restart of the tool is sent once more.
 - subfolders with helper modules, imported relatively (`from .helpers import ...`).
 
-> ⚠️ **WARNING** A tool **cannot spawn processes** (`subprocess` ends in `PermissionError`, `os.system` only returns an error code), **cannot use `multiprocessing`**, and **cannot connect to other services in the container**. It saves files with **relative paths** (`./data.db`) - its working directory is its data folder on the volume, not the tool's folder. Some libraries trip over these limits, see [What does not work in a tool](docs/MCPy_architecture.md#what-does-not-work-in-a-tool).
+> ⚠️ **WARNING** Tools run **with restrictions**, so some libraries do not work in them. Before you write a tool, see [What does not work in a tool](docs/MCPy_architecture.md#what-does-not-work-in-a-tool).
 
 > ℹ️ **INFO** **Good practice**: when a model writes your tools, give it the **`skills/mcpy-tool-writing/` skill**. It describes how to write a tool and holds `scripts/tool_checker.py`, which checks a tool folder the way the server does. The model runs it on the tool and fixes the reported problems **before** handing the tool to you. The skill works on its own, without the rest of the repository.
-
-> ⚠️ **WARNING** **Check a tool from someone else** before you add it: read its code, `requirements.txt` and `manifest.json`. The packages it installs can run their own code during the install, `requirements.txt` can download them from any server, and the tool sets its own `limits`.
 
 Ready examples are in `tools_example/sleep` (*the simplest tool*) and `tools_example/greeting` (*web panel, dependencies, settings in `.env`, limits*). The full description of the manifest, the limits, and the tool lifecycle is in [docs/MCPy_architecture.md](docs/MCPy_architecture.md).
 
@@ -435,6 +436,7 @@ Your tools, `config/.env`, `compose.override.yaml`, `scripts/` and the data of t
 - **`The container runs without a seccomp profile`** - the container was started with `seccomp=unconfined` or `privileged: true`. Remove that option, the runner does not start without the profile of the container runtime.
 - **`The code of the server can be changed by users other than root`** - files in `/app` are writable for their group or for other users, e.g. the code is mounted from the host. Rebuild the image, or run `chmod -R go-w` on the mounted folder.
 - **The tool is not in the list** - an error in the manifest, a failed package installation, or the tool did not start within **30** s. The cause is in the log.
+- **`program(s) ... not found in the image`** - the tool needs a system program that is not installed. Add a script that installs it to `scripts/` and run `docker compose up -d --build`, see [Image setup scripts](docs/MCPy_architecture.md#10-image-setup-scripts).
 - **The server answers only after a long while** - it waits until every tool has started or failed. Look in the log for a tool that was `not ready within 30 s` or whose packages install slowly.
 - **A library fails with `PermissionError` or cannot find a system library** - see [What does not work in a tool](docs/MCPy_architecture.md#what-does-not-work-in-a-tool).
 - **An empty `tools/` owned by `root`** - the container started before `tools/` existed, so `Docker` created it on its own. Change the owner (`sudo chown $USER: tools`) or delete the folder and redo [Quick start](#quick-start), step **5**.

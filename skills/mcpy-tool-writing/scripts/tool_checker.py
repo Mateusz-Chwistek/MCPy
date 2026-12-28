@@ -71,6 +71,39 @@ TOOLS_LIMIT_RANGES: dict[str, tuple[int, int]] = {
     "max_open_files": (64, 1048576),
 }
 
+# Names of programs a manifest may declare, a name and never a path
+TOOLS_PROGRAM_PATTERN: str = r"^[A-Za-z0-9_.+-]{1,64}$"
+
+# Programs no manifest may declare
+TOOLS_DENIED_PROGRAMS: frozenset[str] = frozenset(
+    {
+        # Shells, a mistake in a tool would let a model run any command line
+        *("sh", "bash", "dash", "ash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh"),
+        *("busybox", "toybox"),
+        # Another root folder, namespaces and containers
+        *("chroot", "pivot_root", "switch_root", "unshare", "nsenter", "bwrap"),
+        *("firejail", "runc", "crun", "docker", "podman"),
+        # Another user or more rights
+        *("sudo", "su", "doas", "pkexec", "runuser", "gosu", "setpriv", "capsh"),
+        *("setcap", "login", "newgrp", "sg", "newuidmap", "newgidmap"),
+        # Users, owners and modes of files
+        *("chown", "chgrp", "chmod", "chattr", "setfacl", "passwd", "chpasswd"),
+        *("chsh", "gpasswd", "useradd", "usermod", "userdel", "groupadd"),
+        # Mounts, kernel modules and kernel settings
+        *("mount", "umount", "losetup", "swapon", "swapoff", "modprobe", "insmod"),
+        *("rmmod", "kmod", "kexec", "sysctl"),
+        # Network settings, iptables is a link to one of the xtables programs
+        *("iptables", "ip6tables", "xtables-nft-multi", "xtables-legacy-multi"),
+        *("nft", "ip", "tc"),
+        # Limits and CPU cores of processes
+        *("prlimit", "taskset", "chrt"),
+        # Memory and system calls of other processes
+        *("gdb", "strace", "ltrace", "perf", "bpftrace"),
+        # The loader starts any other program
+        *("ld.so", "ld-linux-x86-64.so.2"),
+    }
+)
+
 # Package the tool folder is imported as
 WRAPPER_PACKAGE: str = "mcpy_tool"
 
@@ -97,6 +130,7 @@ MANIFEST_OPTIONAL_KEYS: dict[str, type] = {
     "port": int,
     "resend": bool,
     "limits": dict,
+    "programs": list,
 }
 
 #################### Checker ####################
@@ -602,6 +636,57 @@ def _checkLimits(limits: dict[str, typing.Any], report: Report) -> None:
             )
 
 
+def _checkPrograms(programs: list[typing.Any], report: Report) -> None:
+    """
+    Check the names in the ``programs`` of the manifest. Whether they are installed
+    in the image of the server cannot be checked here.
+
+    :param programs: The ``programs`` key of the manifest.
+    :type programs: list[Any]
+
+    :param report: Report the problems are added to.
+    :type report: Report
+    """
+
+    valid_programs: list[str] = []
+    program: typing.Any
+    for program in programs:
+        if type(program) is not str:
+            report.critical.append(
+                Finding(
+                    "[programs] every program must be a string, got "
+                    f"{json.dumps(program)[:80]}"
+                )
+            )
+        elif not re.fullmatch(TOOLS_PROGRAM_PATTERN, program):
+            report.critical.append(
+                Finding(
+                    f"[programs] {program[:80]!r} must be the name of a program, "
+                    "without a path or arguments"
+                )
+            )
+        elif program in TOOLS_DENIED_PROGRAMS:
+            report.critical.append(
+                Finding(
+                    f"[programs] {program!r} is not allowed, the server skips the "
+                    "tool. Declare the program you need directly and start it with a "
+                    "list of arguments, without a shell"
+                )
+            )
+        else:
+            valid_programs.append(program)
+
+    if valid_programs:
+        report.warning.append(
+            Finding(
+                f"[programs] NOT CHECKED: {', '.join(valid_programs)} must be "
+                "installed in the image of the server, otherwise it skips the tool. "
+                "Give the user a script for the scripts/ folder of MCPy that "
+                "installs what the image does not have"
+            )
+        )
+
+
 def _jsonTypeName(key_type: type) -> str:
     """
     Name a Python type the way JSON calls it.
@@ -613,7 +698,13 @@ def _jsonTypeName(key_type: type) -> str:
     :rtype: str
     """
 
-    return {str: "string", dict: "object", int: "integer", bool: "boolean"}[key_type]
+    return {
+        str: "string",
+        dict: "object",
+        list: "array",
+        int: "integer",
+        bool: "boolean",
+    }[key_type]
 
 
 def checkManifest(
@@ -710,6 +801,8 @@ def checkManifest(
         _checkParameters(manifest["parameters"], report)
     if type(manifest.get("limits")) is dict:
         _checkLimits(manifest["limits"], report)
+    if type(manifest.get("programs")) is list:
+        _checkPrograms(manifest["programs"], report)
 
     return manifest
 

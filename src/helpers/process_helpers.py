@@ -34,6 +34,7 @@ from .constants import (
     WRAPPER_STABLE_TIME,
     WRAPPER_STOP_TIMEOUT,
 )
+from .dependencies_helpers import killUserProcesses
 from .restart_helpers import RestartCounter
 from .tools_meta import ToolMeta
 from .users_helpers import createDataDir
@@ -431,6 +432,7 @@ def waitForExit(
     stopping: threading.Event,
     has_log_budget: bool = False,
     is_kill_requested: collections.abc.Callable[[], bool] = lambda: False,
+    kill_leftovers: collections.abc.Callable[[], None] = lambda: None,
 ) -> bool:
     """
     Log the output of a tool or proxy process until it ends, then kill what
@@ -461,6 +463,10 @@ def waitForExit(
         proxy asked to kill it.
     :type is_kill_requested: Callable[[], bool]
 
+    :param kill_leftovers: Called once the process has ended, kills what left its
+        process group.
+    :type kill_leftovers: Callable[[], None]
+
     :return: True when the process was ready before it ended.
     :rtype: bool
     """
@@ -483,6 +489,7 @@ def waitForExit(
         return_code: int = process.wait()
         # Whatever the process left running would keep the pipe open
         signalProcessGroup(process, signal.SIGKILL)
+        kill_leftovers()
         output_thread.join(WRAPPER_STOP_TIMEOUT)
         _logExit(label, return_code, stopping.is_set(), is_kill_requested())
     finally:
@@ -682,6 +689,28 @@ def _giveUpTool(tool_meta: ToolMeta, reason: str) -> None:
         tool_meta.listen_socket = None
 
 
+def _killLeftoverPrograms(tool_meta: ToolMeta) -> None:
+    """
+    Kill the programs a tool left running after its process ended. A tool without
+    programs cannot start any.
+
+    :param tool_meta: The tool, with no process running.
+    :type tool_meta: ToolMeta
+    """
+
+    if not tool_meta.tool.programs:
+        return
+    try:
+        killUserProcesses(tool_meta.user_name)
+    except (OSError, LookupError, subprocess.SubprocessError) as error:
+        # The tool is restarted anyway
+        loguru.logger.error(
+            "Cannot kill the programs tool {!r} left running: {}",
+            tool_meta.tool.name,
+            error,
+        )
+
+
 def _watchToolProcess(
     tool_meta: ToolMeta,
     process: subprocess.Popen[bytes],
@@ -721,6 +750,8 @@ def _watchToolProcess(
         has_log_budget=True,
         # Set before the signal, so it is set once the process has ended
         is_kill_requested=lambda: tool_meta.kill_requested,
+        # Before the next process of the tool starts, which it would kill as well
+        kill_leftovers=lambda: _killLeftoverPrograms(tool_meta),
     )
 
     with tool_meta.start_lock:
@@ -816,6 +847,9 @@ def _spawnToolProcess(
         # Without it the process may bind no TCP port at all
         if tool_meta.tool.port is not None:
             command += ["--bind-port", str(tool_meta.tool.port)]
+        program: str
+        for program in tool_meta.tool.programs:
+            command += ["--program", program]
 
     ready: threading.Event = threading.Event()
     # stopToolProcesses takes the lock too, so it either sees this process or

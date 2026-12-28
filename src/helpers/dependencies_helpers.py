@@ -134,11 +134,11 @@ def _readTail(stream: typing.IO[bytes], tail: bytearray) -> None:
         del tail[:-DEPENDENCIES_OUTPUT_TAIL]
 
 
-def _killUserProcesses(user_name: str) -> None:
+def killUserProcesses(user_name: str) -> None:
     """
     Kill every process of a tool user.
 
-    Only for a tool that is not started.
+    Only for a tool that is not started or whose process has ended.
 
     :param user_name: The tool user.
     :type user_name: str
@@ -281,7 +281,7 @@ def _runUv(
             _killOrphans(uid)
 
     # Also closes any pipe held in the background, so the reader ends
-    _killUserProcesses(user_name)
+    killUserProcesses(user_name)
     process.wait()
     reader.join(DEPENDENCIES_OUTPUT_WAIT)
 

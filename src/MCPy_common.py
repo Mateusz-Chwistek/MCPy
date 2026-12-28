@@ -92,7 +92,11 @@ _DENIED_SYSCALLS: dict[str, int] = {
     "perf_event_open": 298,
 }
 
-# x86_64 number of clone(), allowed for threads only
+# Calls of _DENIED_SYSCALLS allowed for a tool with programs. Landlock then decides
+# which programs it may start
+_PROGRAM_SYSCALLS: frozenset[str] = frozenset({"execve", "fork", "vfork"})
+
+# x86_64 number of clone(), allowed for threads only unless the tool has programs
 _SYSCALL_CLONE: int = 56
 
 # x86_64 number of clone3(), reported as missing
@@ -103,6 +107,9 @@ _SYSCALL_SECCOMP: int = 317
 
 # clone() with this flag starts a thread, without it a process
 _CLONE_THREAD: int = 0x00010000
+
+# clone() flags that create a namespace: mount, cgroup, uts, ipc, user, pid and net
+_CLONE_NAMESPACES: int = 0x7E020000
 
 # Classic BPF opcode: load a 32-bit word of seccomp_data
 _BPF_LOAD_WORD: int = 0x20
@@ -169,6 +176,15 @@ _LANDLOCK_ACCESS_NET_BIND_TCP: int = 1
 # Rule type that allows access rights on one TCP port
 _LANDLOCK_RULE_NET_PORT: int = 2
 
+# Access right to start a file as a program
+_LANDLOCK_ACCESS_FS_EXECUTE: int = 1
+
+# Rule type that allows access rights on a file or a folder
+_LANDLOCK_RULE_PATH_BENEATH: int = 1
+
+# Loader the kernel starts for every dynamically linked program
+_PROGRAM_LOADER: str = "/lib64/ld-linux-x86-64.so.2"
+
 # Scope that stops connecting to abstract unix sockets of other domains
 _LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: int = 1
 
@@ -193,6 +209,19 @@ class _LandlockNetPortAttr(ctypes.Structure):
     _fields_ = [
         ("allowed_access", ctypes.c_uint64),
         ("port", ctypes.c_uint64),
+    ]
+
+
+class _LandlockPathBeneathAttr(ctypes.Structure):
+    """
+    Mirror of ``struct landlock_path_beneath_attr``, which has no padding.
+    """
+
+    _layout_ = "ms"
+    _pack_ = 1
+    _fields_ = [
+        ("allowed_access", ctypes.c_uint64),
+        ("parent_fd", ctypes.c_int32),
     ]
 
 
@@ -421,10 +450,13 @@ def setupLogging() -> None:
     threading.excepthook = _logThreadException
 
 
-def _buildSeccompFilter() -> list[tuple[int, int, int, int]]:
+def _buildSeccompFilter(allow_programs: bool) -> list[tuple[int, int, int, int]]:
     """
     Build the BPF program that blocks new processes and programs, while threads
     stay allowed.
+
+    :param allow_programs: Allow new processes and programs, but no namespaces.
+    :type allow_programs: bool
 
     :return: Instructions as ``(code, jump if true, jump if false, value)``.
     :rtype: list[tuple[int, int, int, int]]
@@ -443,20 +475,26 @@ def _buildSeccompFilter() -> list[tuple[int, int, int, int]]:
         (_BPF_RETURN, 0, 0, deny),
     ]
 
-    # Step 3: deny every call of _DENIED_SYSCALLS
+    # Step 3: deny every call of _DENIED_SYSCALLS, a filter cannot see the name of
+    # the program
+    name: str
     number: int
-    for number in _DENIED_SYSCALLS.values():
+    for name, number in _DENIED_SYSCALLS.items():
+        if allow_programs and name in _PROGRAM_SYSCALLS:
+            continue
         program += [(_BPF_JUMP_EQUAL, 0, 1, number), (_BPF_RETURN, 0, 0, deny)]
 
     program += [
         # Step 4: report clone3() as missing, so glibc falls back to clone()
         (_BPF_JUMP_EQUAL, 0, 1, _SYSCALL_CLONE3),
         (_BPF_RETURN, 0, 0, _SECCOMP_RET_ERRNO | errno.ENOSYS),
-        # Step 5: allow clone() only with CLONE_THREAD. Any other call jumps
-        # straight to step 6
+        # Step 5: allow clone() only with CLONE_THREAD, or without a namespace flag
+        # when programs are allowed. Any other call jumps straight to step 6
         (_BPF_JUMP_EQUAL, 0, 3, _SYSCALL_CLONE),
         (_BPF_LOAD_WORD, 0, 0, _SECCOMP_DATA_FIRST_ARGUMENT),
-        (_BPF_JUMP_BITS_SET, 1, 0, _CLONE_THREAD),
+        (_BPF_JUMP_BITS_SET, 0, 1, _CLONE_NAMESPACES)
+        if allow_programs
+        else (_BPF_JUMP_BITS_SET, 1, 0, _CLONE_THREAD),
         (_BPF_RETURN, 0, 0, deny),
         # Step 6: allow everything else
         (_BPF_RETURN, 0, 0, _SECCOMP_RET_ALLOW),
@@ -464,11 +502,15 @@ def _buildSeccompFilter() -> list[tuple[int, int, int, int]]:
     return program
 
 
-def blockNewProcesses() -> None:
+def installSeccompFilter(allow_programs: bool) -> None:
     """
     Install a ``seccomp`` filter that blocks new processes and programs,
     changes of CPU cores, System V IPC objects and memory files. The filter
     covers every thread and cannot be removed.
+
+    :param allow_programs: Allow new processes and programs, which
+        ``restrictWithLandlock`` then limits to the declared ones.
+    :type allow_programs: bool
 
     :raises OSError: When the machine is not x86_64 or the kernel refuses
         the filter.
@@ -495,7 +537,7 @@ def blockNewProcesses() -> None:
     ):
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
 
-    instructions: list[tuple[int, int, int, int]] = _buildSeccompFilter()
+    instructions: list[tuple[int, int, int, int]] = _buildSeccompFilter(allow_programs)
     filters: ctypes.Array[_SockFilter] = (_SockFilter * len(instructions))(
         *(_SockFilter(*instruction) for instruction in instructions)
     )
@@ -512,11 +554,46 @@ def blockNewProcesses() -> None:
         raise OSError(ctypes.get_errno(), "seccomp(SECCOMP_SET_MODE_FILTER) failed")
 
 
-def restrictBinding(port: int | None) -> None:
+def _addLandlockRule(
+    libc: ctypes.CDLL, ruleset_fd: int, rule_type: int, rule: ctypes.Structure
+) -> None:
     """
-    Allow the process to bind TCP sockets only to ``port``, for the rest of
-    its life, with a Landlock ruleset. From ABI 6 on, also stop it from
-    connecting to abstract unix sockets of processes outside its domain.
+    Add one rule to a Landlock ruleset.
+
+    :param libc: The C library, loaded with ``use_errno``.
+    :type libc: ctypes.CDLL
+
+    :param ruleset_fd: File descriptor of the ruleset.
+    :type ruleset_fd: int
+
+    :param rule_type: Type of the rule, which matches the structure.
+    :type rule_type: int
+
+    :param rule: What the rule allows.
+    :type rule: ctypes.Structure
+
+    :raises OSError: When the kernel refuses the rule.
+    """
+
+    if (
+        libc.syscall(
+            ctypes.c_long(_SYSCALL_LANDLOCK_ADD_RULE),
+            ctypes.c_int(ruleset_fd),
+            ctypes.c_int(rule_type),
+            ctypes.byref(rule),
+            ctypes.c_uint32(0),
+        )
+        != 0
+    ):
+        raise OSError(ctypes.get_errno(), "landlock_add_rule() failed")
+
+
+def restrictWithLandlock(port: int | None, programs: list[str]) -> None:
+    """
+    Allow the process to bind TCP sockets only to ``port`` and to start only
+    ``programs``, for the rest of its life, with a Landlock ruleset. From ABI 6
+    on, also stop it from connecting to abstract unix sockets of processes
+    outside its domain.
 
     The process must have exactly one thread.
 
@@ -524,9 +601,13 @@ def restrictBinding(port: int | None) -> None:
         port at all.
     :type port: int | None
 
+    :param programs: Real paths of the programs. When empty nothing is set for
+        programs, because the ``seccomp`` filter blocks all of them.
+    :type programs: list[str]
+
     :raises OSError: When Landlock is missing or older than ABI
-        ``_LANDLOCK_MIN_ABI``, the process has more than one thread, or the
-        kernel refuses the ruleset.
+        ``_LANDLOCK_MIN_ABI``, the process has more than one thread, a program
+        is missing, or the kernel refuses the ruleset.
     """
 
     # landlock_restrict_self() restricts only the calling thread, and the flag
@@ -557,7 +638,7 @@ def restrictBinding(port: int | None) -> None:
     # warns about it once at the start
     can_scope: bool = abi >= constants.LANDLOCK_SCOPE_MIN_ABI
     ruleset: _LandlockRulesetAttr = _LandlockRulesetAttr(
-        0,
+        _LANDLOCK_ACCESS_FS_EXECUTE if programs else 0,
         _LANDLOCK_ACCESS_NET_BIND_TCP,
         _LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET if can_scope else 0,
     )
@@ -576,22 +657,27 @@ def restrictBinding(port: int | None) -> None:
 
     try:
         if port is not None:
-            rule: _LandlockNetPortAttr = _LandlockNetPortAttr(
-                _LANDLOCK_ACCESS_NET_BIND_TCP, port
+            _addLandlockRule(
+                libc,
+                ruleset_fd,
+                _LANDLOCK_RULE_NET_PORT,
+                _LandlockNetPortAttr(_LANDLOCK_ACCESS_NET_BIND_TCP, port),
             )
-            if (
-                libc.syscall(
-                    ctypes.c_long(_SYSCALL_LANDLOCK_ADD_RULE),
-                    ctypes.c_int(ruleset_fd),
-                    ctypes.c_int(_LANDLOCK_RULE_NET_PORT),
-                    ctypes.byref(rule),
-                    ctypes.c_uint32(0),
-                )
-                != 0
-            ):
-                raise OSError(ctypes.get_errno(), "landlock_add_rule() failed")
 
-        # Needs no_new_privs, which blockNewProcesses has set
+        path: str
+        for path in [*programs, _PROGRAM_LOADER] if programs else []:
+            program_fd: int = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            try:
+                _addLandlockRule(
+                    libc,
+                    ruleset_fd,
+                    _LANDLOCK_RULE_PATH_BENEATH,
+                    _LandlockPathBeneathAttr(_LANDLOCK_ACCESS_FS_EXECUTE, program_fd),
+                )
+            finally:
+                os.close(program_fd)
+
+        # Needs no_new_privs, which installSeccompFilter has set
         if (
             libc.syscall(
                 ctypes.c_long(_SYSCALL_LANDLOCK_RESTRICT_SELF),
@@ -621,7 +707,10 @@ def addLimitArguments(parser: argparse.ArgumentParser) -> None:
         "--max-file-bytes", required=True, type=int, help="Largest file to write."
     )
     parser.add_argument(
-        "--max-threads", required=True, type=int, help="Threads of the process user."
+        "--max-threads",
+        required=True,
+        type=int,
+        help="Threads and processes of the process user.",
     )
     parser.add_argument(
         "--max-open-files", required=True, type=int, help="Open file descriptors."
@@ -634,12 +723,19 @@ def addLimitArguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         help="Only TCP port the process may bind, none when left out.",
     )
+    parser.add_argument(
+        "--program",
+        dest="programs",
+        action="append",
+        default=[],
+        help="Real path of a program the process may start, one option each.",
+    )
 
 
 def restrictProcess(arguments: argparse.Namespace) -> None:
     """
     Apply the limits of ``addLimitArguments`` to this process, then block new
-    processes and binding other TCP ports.
+    processes, except for the declared programs, and binding other TCP ports.
 
     :param arguments: Parsed arguments of the process.
     :type arguments: argparse.Namespace
@@ -651,12 +747,15 @@ def restrictProcess(arguments: argparse.Namespace) -> None:
     """
 
     limits: dict[int, int] = {
-        resource.RLIMIT_AS: arguments.memory_bytes,
         resource.RLIMIT_DATA: arguments.memory_bytes,
         resource.RLIMIT_FSIZE: arguments.max_file_bytes,
         resource.RLIMIT_NPROC: arguments.max_threads,
         resource.RLIMIT_NOFILE: arguments.max_open_files,
     }
+    # Programs such as deno reserve far more address space than they use, and a
+    # program cannot raise a limit it inherits
+    if not arguments.programs:
+        limits[resource.RLIMIT_AS] = arguments.memory_bytes
     limit: int
     value: int
     for limit, value in limits.items():
@@ -669,8 +768,8 @@ def restrictProcess(arguments: argparse.Namespace) -> None:
     for thread_id in os.listdir("/proc/self/task"):
         os.sched_setaffinity(int(thread_id), cpus)
 
-    blockNewProcesses()
-    restrictBinding(arguments.bind_port)
+    installSeccompFilter(bool(arguments.programs))
+    restrictWithLandlock(arguments.bind_port, arguments.programs)
 
 
 class ReadyServer(uvicorn.Server):

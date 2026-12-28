@@ -63,13 +63,14 @@ TOOLS_ENVIRONMENT: dict[str, str] = {
 
 # Limits used when the manifest of a tool leaves them out
 TOOLS_DEFAULT_LIMITS: dict[str, int] = {
-    # MB of address space and private writable memory
+    # MB of address space and private writable memory, only the second one for a tool
+    # with programs
     "memory_mb": 2048,
     # CPU cores the process may run on
     "cpus": 1,
     # MB, largest file the process may write
     "max_file_mb": 1024,
-    # Threads of the tool user, counted together
+    # Threads and processes of the tool user, counted together
     "max_threads": 128,
     # Open file descriptors
     "max_open_files": 1024,
@@ -84,6 +85,41 @@ TOOLS_LIMIT_RANGES: dict[str, tuple[int, int]] = {
     "max_threads": (8, 65536),
     "max_open_files": (64, 1048576),
 }
+
+# Names of programs a manifest may declare, a name and never a path
+TOOLS_PROGRAM_PATTERN: str = r"^[A-Za-z0-9_.+-]{1,64}$"
+
+# Programs no manifest may declare, also when a declared name is a link to one of
+# them. The restrictions of a tool cover its programs as well, so this list is only
+# a second line of defense
+TOOLS_DENIED_PROGRAMS: frozenset[str] = frozenset(
+    {
+        # Shells, a mistake in a tool would let a model run any command line
+        *("sh", "bash", "dash", "ash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh"),
+        *("busybox", "toybox"),
+        # Another root folder, namespaces and containers
+        *("chroot", "pivot_root", "switch_root", "unshare", "nsenter", "bwrap"),
+        *("firejail", "runc", "crun", "docker", "podman"),
+        # Another user or more rights
+        *("sudo", "su", "doas", "pkexec", "runuser", "gosu", "setpriv", "capsh"),
+        *("setcap", "login", "newgrp", "sg", "newuidmap", "newgidmap"),
+        # Users, owners and modes of files
+        *("chown", "chgrp", "chmod", "chattr", "setfacl", "passwd", "chpasswd"),
+        *("chsh", "gpasswd", "useradd", "usermod", "userdel", "groupadd"),
+        # Mounts, kernel modules and kernel settings
+        *("mount", "umount", "losetup", "swapon", "swapoff", "modprobe", "insmod"),
+        *("rmmod", "kmod", "kexec", "sysctl"),
+        # Network settings, iptables is a link to one of the xtables programs
+        *("iptables", "ip6tables", "xtables-nft-multi", "xtables-legacy-multi"),
+        *("nft", "ip", "tc"),
+        # Limits and CPU cores of processes
+        *("prlimit", "taskset", "chrt"),
+        # Memory and system calls of other processes
+        *("gdb", "strace", "ltrace", "perf", "bpftrace"),
+        # The loader starts any other program
+        *("ld.so", "ld-linux-x86-64.so.2"),
+    }
+)
 
 # Folders Docker mounts writable for everyone, closed by the runner
 TOOLS_LOCKED_RUNTIME_DIRS: tuple[str, ...] = ("/dev/shm", "/dev/mqueue")

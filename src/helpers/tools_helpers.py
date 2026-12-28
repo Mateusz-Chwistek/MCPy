@@ -21,13 +21,16 @@ from .constants import (
     TOOLS_CODE_DIR,
     TOOLS_CODE_DIR_MODE,
     TOOLS_DEFAULT_LIMITS,
+    TOOLS_DENIED_PROGRAMS,
     TOOLS_DIR,
+    TOOLS_ENVIRONMENT,
     TOOLS_LIMIT_RANGES,
     TOOLS_MANIFEST_FILE,
     TOOLS_MAX_MANIFEST_DEPTH,
     TOOLS_MAX_MANIFEST_SIZE,
     TOOLS_MIN_PORT,
     TOOLS_NAME_PATTERN,
+    TOOLS_PROGRAM_PATTERN,
     TOOLS_REQUIREMENTS_FILE,
     TOOLS_TOOL_FILE,
 )
@@ -52,6 +55,8 @@ class Tool:
     port: int | None
     # False when a call interrupted by the end of the process must not run again
     resend: bool
+    # Real paths of the only programs the tool may start, empty for none at all
+    programs: list[str]
 
     def getToolAsDict(self) -> dict[str, typing.Any]:
         """
@@ -139,6 +144,7 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
         ("port", int),
         ("resend", bool),
         ("limits", dict),
+        ("programs", list),
     ]
 
     # First, so a typo in a required key is named instead of called missing
@@ -208,7 +214,76 @@ def _parseManifest(manifest_path: pathlib.Path) -> dict[str, typing.Any]:
                     f"got {limit_value}"
                 )
 
+    program: typing.Any
+    for program in manifest.get("programs") or []:
+        if type(program) is not str:
+            raise TypeError("key 'programs' must be a list of str")
+        if not re.fullmatch(TOOLS_PROGRAM_PATTERN, program):
+            raise ValueError(
+                f"program {program!r} must be the name of a program, without a path "
+                "or arguments"
+            )
+        if program in TOOLS_DENIED_PROGRAMS:
+            raise ValueError(f"program {program!r} is not allowed")
+
     return manifest
+
+
+def _findPrograms(names: list[str]) -> list[str]:
+    """
+    Find the programs of a manifest in the image and check that a tool user can
+    start them.
+
+    :param names: The ``programs`` key of the manifest, already checked.
+    :type names: list[str]
+
+    :return: The real path of every program, without symbolic links.
+    :rtype: list[str]
+
+    :raises FileNotFoundError: When programs are missing, with all of them listed.
+    :raises ValueError: When a program is a link to a denied one, is a script or
+        cannot be reached by a tool user.
+    :raises OSError: When a program cannot be read.
+    """
+
+    found: dict[str, str | None] = {
+        name: shutil.which(name, path=TOOLS_ENVIRONMENT["PATH"]) for name in names
+    }
+    missing: list[str] = [name for name, path in found.items() if path is None]
+    if missing:
+        raise FileNotFoundError(
+            f"program(s) {', '.join(missing)} not found in the image. Install them "
+            "with a script in scripts/, then run docker compose up -d --build"
+        )
+
+    programs: list[str] = []
+    name: str
+    path: str | None
+    for name, path in found.items():
+        real_path: pathlib.Path = pathlib.Path(typing.cast(str, path)).resolve()
+        if real_path.name in TOOLS_DENIED_PROGRAMS:
+            raise ValueError(
+                f"program {name!r} is a link to {real_path.name!r}, which is not "
+                "allowed"
+            )
+        # The runner is root, so which() also finds what only root can start
+        if not all(
+            entry.stat().st_mode & stat.S_IXOTH
+            for entry in (real_path, *real_path.parents)
+        ):
+            raise ValueError(
+                f"program {name!r} cannot be started by a tool, {real_path} or a "
+                "folder above it is closed to other users"
+            )
+        # The kernel starts the interpreter of a script, which is not on the list
+        with real_path.open("rb") as program_file:
+            if program_file.read(2) == b"#!":
+                raise ValueError(
+                    f"program {name!r} is a script. Declare its interpreter instead "
+                    "and pass the path of the script to it"
+                )
+        programs.append(str(real_path))
+    return programs
 
 
 def _getAvailableMemoryMb() -> int:
@@ -466,6 +541,7 @@ def listTools() -> list[Tool]:
                     tool_manifest_parsed.get("port"),
                     # A missing key and null both mean True
                     tool_manifest_parsed.get("resend") is not False,
+                    _findPrograms(tool_manifest_parsed.get("programs") or []),
                 )
             )
             loguru.logger.info("Found tool {!r} (id {})", tool_dir.name, tool_id)
